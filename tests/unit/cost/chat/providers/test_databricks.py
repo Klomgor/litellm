@@ -290,9 +290,9 @@ def test_every_model_without_published_cache_dbu_bills_cache_writes_at_its_own_i
 @pytest.mark.parametrize(
     ("model", "moment", "discount"),
     [
-        ("databricks/system.ai.gemini-4-hydrogen", CACHE_WRITE_RATE_EFFECTIVE, 1.0),
+        ("databricks/system.ai.gemini-4-hydrogen", CACHE_WRITE_RATE_EFFECTIVE, PROMOTIONAL_DISCOUNT),
         ("databricks/system.ai.gemini-4-hydrogen", GEMINI_HELIUM_PROMOTION_ENDED, 1.0),
-        ("databricks/system.ai.gemini-4-neon", CACHE_WRITE_RATE_EFFECTIVE, 1.0),
+        ("databricks/system.ai.gemini-4-neon", CACHE_WRITE_RATE_EFFECTIVE, PROMOTIONAL_DISCOUNT),
         ("databricks/system.ai.gemini-4-neon", GEMINI_HELIUM_PROMOTION_ENDED, 1.0),
         ("databricks/system.ai.gemini-helium", CACHE_WRITE_RATE_EFFECTIVE, PROMOTIONAL_DISCOUNT),
         ("databricks/system.ai.gemini-helium", GEMINI_HELIUM_PROMOTION_ENDED, 1.0),
@@ -491,3 +491,32 @@ def test_every_databricks_priority_row_prices_every_standard_rate_at_the_priorit
     for key, row in priority_rows.items():
         missing = sorted(f for f in row if _is_standard_rate_key(f) and f"{f}_priority" not in row)
         assert not missing, f"{key} bills these at the standard rate on priority requests: {missing}"
+
+
+PROMOTION_END_SCHEDULE: Final = "2027-02-01T08:00:00Z"
+
+
+def _is_dollar_rate_key(key: str) -> bool:
+    return ("_cost_per_" in key or key.endswith(("_token_cost", "_token_cost_priority"))) and "dbu" not in key
+
+
+@pytest.mark.parametrize("prices", (MAIN_PRICES, BACKUP_PRICES), ids=("main", "backup"))
+def test_every_promotional_databricks_row_restores_every_dollar_rate_when_the_promotion_ends(prices: Path) -> None:
+    cost_map: Final = json.loads(prices.read_text())
+    promotional_rows: Final = {
+        key: (row, schedule)
+        for key, row in cost_map.items()
+        if key.startswith("databricks/")
+        for schedule in row.get("scheduled_pricing", ())
+        if schedule["effective_at"] == PROMOTION_END_SCHEDULE
+    }
+
+    assert promotional_rows
+    for key, (row, restored) in promotional_rows.items():
+        during_promotion = {field: rate for field, rate in row.items() if _is_dollar_rate_key(field)}
+        for earlier in row["scheduled_pricing"]:
+            if earlier["effective_at"] < PROMOTION_END_SCHEDULE:
+                during_promotion.update({f: rate for f, rate in earlier.items() if _is_dollar_rate_key(f)})
+        for field, rate in during_promotion.items():
+            assert field in restored, f"{key} keeps billing {field} at the promotional rate after the promotion"
+            assert rate == pytest.approx(restored[field] * PROMOTIONAL_DISCOUNT, rel=1e-3), f"{key} {field}"
