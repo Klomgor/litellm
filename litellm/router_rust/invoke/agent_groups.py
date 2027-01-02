@@ -34,6 +34,9 @@ _RAW_PROMPT_PROVIDERS: Final = frozenset(
     }
 )
 _ATTEMPT_ONLY_KEYS: Final = ("client", "caching", "timeout", "stream_timeout")
+_CALLER_WALK_KEYS: Final = ("num_retries", "disable_fallbacks")
+# The request's own lists replace the router's, an empty one and a `None` too (`kwargs.get("fallbacks", router)`).
+_CALLER_FALLBACK_LISTS: Final = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
 
 
 def group_behind_the_agent(
@@ -51,9 +54,17 @@ def group_behind_the_agent(
 
 
 def request_into_the_group(
-    group: str, kwargs: Mapping[str, object], request: Mapping[str, object], deployment: Mapping[str, object]
+    group: str,
+    kwargs: Mapping[str, object],
+    request: Mapping[str, object],
+    deployment: Mapping[str, object],
+    fallbacks_left: int,
+    *,
+    retried_by_the_agent: bool,
 ) -> Mapping[str, object]:
-    """One try in ``group``: the agent's own walk keeps the retries and the fallbacks."""
+    """The group's own walk, with its retries, its order hops and its fallbacks, as a call that names the group gets.
+    What the caller set for the call still holds: its retries, its fallbacks switch and lists, and the hops its walk has left.
+    An agent whose own group retries the call on another agent leaves the retries to that group."""
     agent_params: Final = as_dict(deployment.get("litellm_params"))
     timeouts: Final = {
         "timeout": request.get("timeout") or request.get("request_timeout") or agent_params.get("timeout"),
@@ -62,9 +73,11 @@ def request_into_the_group(
     return {
         **without(kwargs, *_ATTEMPT_ONLY_KEYS),
         **{key: value for key, value in timeouts.items() if value is not None},
+        **{key: request[key] for key in _CALLER_WALK_KEYS if request.get(key) is not None},
+        **{key: request[key] for key in _CALLER_FALLBACK_LISTS if key in request},
+        **({"num_retries": 0} if retried_by_the_agent else {}),
+        "max_fallbacks": fallbacks_left,
         "model": group,
-        "num_retries": 0,
-        "disable_fallbacks": True,
     }
 
 

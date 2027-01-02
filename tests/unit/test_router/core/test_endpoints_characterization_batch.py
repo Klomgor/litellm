@@ -18,9 +18,18 @@ import litellm
 from litellm.router_rust.invoke.endpoints import _covered_targets
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLogging
 from litellm.router_core import RouterCore
+from litellm.router_rust.invoke.shaping import as_dict
 from litellm.types.utils import LiteLLMBatch, ModelResponse
 from tests.unit.test_router.core.endpoints_helpers import EndpointHost
-from tests.unit.test_router.core.scripted_host import ScriptedHost, bad_request, deployment, server_error
+from litellm.integrations.custom_logger import CustomLogger
+from tests.unit.test_router.core.scripted_host import (
+    ScriptedHost,
+    auth_error,
+    bad_request,
+    deployment,
+    rate_limit,
+    server_error,
+)
 
 MESSAGES: Final = [{"role": "user", "content": "hi"}]
 MakeCore = Callable[..., RouterCore]
@@ -806,7 +815,81 @@ async def test_a_fallback_to_an_agent_calls_the_deployment_of_the_group_it_names
     ]
 
 
-async def test_an_agent_pair_retries_once_per_retry_and_never_walks_the_served_groups_fallbacks(
+_THROUGH_AN_AGENT: Final = [
+    ("atext_completion", {"model": "agent", "prompt": "hi"}),
+    ("acompletion", {"model": "pair", "messages": MESSAGES}),
+    ("atext_completion", {"model": "pair", "prompt": "hi"}),
+    ("acompletion", {"model": "down", "messages": MESSAGES}),
+    ("atext_completion", {"model": "down", "prompt": "hi"}),
+]
+_AGENTS_OVER_G: Final = [
+    deployment("agent", "a1", model="litellm_agent/g"),
+    *_agent_pair(),
+    deployment("down", "x1"),
+]
+
+
+@pytest.mark.parametrize(("op", "payload"), _THROUGH_AN_AGENT)
+async def test_an_agent_call_falls_back_as_the_group_it_names_does_when_the_groups_deployment_is_down(
+    make_core: MakeCore, host: EndpointHost, op: str, payload: Mapping[str, object]
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1")],
+        fallbacks=[{"g": ["backup"]}, {"down": ["agent"]}],
+        num_retries=0,
+    )
+    host.answer("openai/x1", bad_request("down"))
+    host.answer("openai/d1", server_error("down"))
+    await getattr(core, op)(**payload)
+    assert [call.model for call in host.calls if call.model != "openai/x1"] == ["openai/d1", "openai/b1"]
+
+
+@pytest.mark.parametrize(("op", "payload"), _THROUGH_AN_AGENT)
+async def test_an_agent_call_moves_to_the_groups_next_order_when_its_first_choice_is_down(
+    make_core: MakeCore, host: EndpointHost, op: str, payload: Mapping[str, object]
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1", order=1), deployment("g", "d2", order=2)],
+        fallbacks=[{"down": ["agent"]}],
+        num_retries=0,
+    )
+    host.answer("openai/x1", bad_request("down"))
+    host.answer("openai/d1", server_error("down"))
+    await getattr(core, op)(**payload)
+    assert [call.model for call in host.calls if call.model != "openai/x1"] == ["openai/d1", "openai/d2"]
+
+
+@pytest.mark.parametrize(("op", "payload"), _THROUGH_AN_AGENT[:3])
+async def test_an_agent_keeps_answering_after_the_group_it_names_had_a_key_rejected(
+    make_core: MakeCore, host: EndpointHost, op: str, payload: Mapping[str, object]
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1", order=1), deployment("g", "d2", order=2)]
+    )
+    host.answer("openai/d1", auth_error("rejected"), auth_error("rejected"), auth_error("rejected"))
+    await getattr(core, op)(**payload)
+    await getattr(core, op)(**payload)
+    await getattr(core, op)(**payload)
+    assert host.calls[-1].model == "openai/d2"
+
+
+@pytest.mark.parametrize(
+    ("op", "payload"),
+    [("acompletion", {"model": "pair", "messages": MESSAGES}), ("atext_completion", {"model": "pair", "prompt": "hi"})],
+)
+async def test_an_agent_pair_answers_as_soon_as_the_group_it_names_does_again(
+    make_core: MakeCore, host: EndpointHost, op: str, payload: Mapping[str, object]
+):
+    core: Final = make_core(model_list=[*_agent_pair(), deployment("g", "d1")], num_retries=0)
+    host.answer("openai/d1", auth_error("rejected"), auth_error("rejected"), None)
+    for _ in range(2):
+        with pytest.raises(litellm.AuthenticationError):
+            await getattr(core, op)(**payload)
+    await getattr(core, op)(**payload)
+    assert [call.model for call in host.calls] == ["openai/d1", "openai/d1", "openai/d1"]
+
+
+async def test_an_agent_pair_over_a_failing_group_retries_as_the_group_does_and_not_once_more_per_agent_retry(
     make_core: MakeCore, host: EndpointHost
 ):
     core: Final = make_core(
@@ -815,9 +898,19 @@ async def test_an_agent_pair_retries_once_per_retry_and_never_walks_the_served_g
         num_retries=1,
     )
     host.answer("openai/d1", server_error("down"), server_error("down"))
+    host.answer("openai/b1", server_error("down"), server_error("down"))
     with pytest.raises(litellm.InternalServerError):
         await core.acompletion(model="pair", messages=MESSAGES)
-    assert [call.model for call in host.calls] == ["openai/d1", "openai/d1"]
+    direct: Final = make_core(
+        model_list=[deployment("g", "d1"), deployment("backup", "b1")], fallbacks=[{"g": ["backup"]}], num_retries=1
+    )
+    through_the_pair: Final = [call.model for call in host.calls]
+    host.calls.clear()
+    host.answer("openai/d1", server_error("down"), server_error("down"))
+    host.answer("openai/b1", server_error("down"), server_error("down"))
+    with pytest.raises(litellm.InternalServerError):
+        await direct.acompletion(model="g", messages=MESSAGES)
+    assert through_the_pair == [call.model for call in host.calls]
 
 
 @pytest.mark.parametrize(
@@ -886,3 +979,144 @@ async def test_a_group_with_two_prompt_management_deployments_routes_normally(ma
     await core.acompletion(model="pm", messages=MESSAGES)
     call: Final = host.calls[0]
     assert (call.op, call.model, call.model_group) == ("acompletion", "langfuse/gpt-4o", "pm")
+
+
+@pytest.mark.parametrize(("op", "payload"), _THROUGH_AN_AGENT[:2])
+async def test_an_agent_call_keeps_the_retries_and_the_fallbacks_switch_its_caller_set(
+    make_core: MakeCore, host: EndpointHost, op: str, payload: Mapping[str, object]
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1")],
+        fallbacks=[{"g": ["backup"]}],
+        num_retries=2,
+    )
+    host.answer("openai/d1", server_error("down"))
+    with pytest.raises(litellm.InternalServerError):
+        await getattr(core, op)(**payload, num_retries=0, disable_fallbacks=True)
+    assert [call.model for call in host.calls] == ["openai/d1"]
+
+
+async def test_an_agent_call_reached_by_a_fallback_spends_the_callers_fallback_limit(
+    make_core: MakeCore, host: EndpointHost
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1")],
+        fallbacks=[{"g": ["backup"]}, {"down": ["agent"]}],
+        num_retries=0,
+        max_fallbacks=1,
+    )
+    host.answer("openai/x1", server_error("down"))
+    host.answer("openai/d1", server_error("down"))
+    with pytest.raises(litellm.InternalServerError):
+        await core.acompletion(model="down", messages=MESSAGES)
+    assert [call.model for call in host.calls] == ["openai/x1", "openai/d1"]
+
+
+async def test_an_agent_call_is_retried_when_an_agent_beside_it_names_another_group(
+    make_core: MakeCore, host: EndpointHost
+):
+    core: Final = make_core(
+        model_list=[
+            deployment("pair", "p1", model="litellm_agent/g1", weight=1_000_000),
+            deployment("pair", "p2", model="litellm_agent/g2", weight=1),
+            deployment("g1", "d1"),
+            deployment("g2", "d2"),
+        ],
+        num_retries=1,
+        allowed_fails=0,
+    )
+    host.answer("openai/d1", server_error("down"))
+    await core.acompletion(model="pair", messages=MESSAGES)
+    assert [call.model for call in host.calls] == ["openai/d1", "openai/d2"]
+
+
+@pytest.mark.parametrize("no_fallbacks", [[], None])
+async def test_an_agent_call_whose_caller_sent_no_fallbacks_never_reaches_the_groups_fallback(
+    make_core: MakeCore, host: EndpointHost, no_fallbacks: list[object] | None
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1")],
+        fallbacks=[{"g": ["backup"]}],
+        num_retries=0,
+    )
+    host.answer("openai/d1", server_error("down"))
+    with pytest.raises(litellm.InternalServerError):
+        await core.acompletion(model="pair", messages=MESSAGES, fallbacks=no_fallbacks)
+    assert [call.model for call in host.calls] == ["openai/d1"]
+
+
+async def test_an_agent_call_falls_back_where_its_callers_own_fallbacks_send_the_group(
+    make_core: MakeCore, host: EndpointHost
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1"), deployment("other", "o1")],
+        fallbacks=[{"g": ["backup"]}],
+        num_retries=0,
+    )
+    host.answer("openai/d1", server_error("down"))
+    await core.acompletion(model="pair", messages=MESSAGES, fallbacks=[{"g": ["other"]}])
+    assert [call.model for call in host.calls] == ["openai/d1", "openai/o1"]
+
+
+@pytest.mark.parametrize("one_fallback", [1, "1", 1.0])
+async def test_an_agent_call_reached_by_a_fallback_spends_the_limit_its_caller_sent_however_it_is_spelled(
+    make_core: MakeCore, host: EndpointHost, one_fallback: object
+):
+    core: Final = make_core(
+        model_list=[*_AGENTS_OVER_G, deployment("g", "d1"), deployment("backup", "b1")],
+        fallbacks=[{"g": ["backup"]}, {"down": ["pair"]}],
+        num_retries=0,
+    )
+    host.answer("openai/x1", server_error("down"))
+    host.answer("openai/d1", server_error("down"))
+    with pytest.raises(litellm.InternalServerError):
+        await core.acompletion(model="down", messages=MESSAGES, max_fallbacks=one_fallback)
+    assert [call.model for call in host.calls] == ["openai/x1", "openai/d1"]
+
+
+class _TurnsAwayOnce(CustomLogger):
+    """A routing check that turns one deployment away, the first time it is picked."""
+
+    def __init__(self, deployment_id: str) -> None:
+        super().__init__()
+        self.turns_away: str | None = deployment_id
+
+    async def async_pre_call_check(  # pyright: ignore[reportIncompatibleMethodOverride]  # the base class takes a Span, which this check never reads
+        self, deployment: dict[str, object], parent_otel_span: object
+    ) -> dict[str, object] | None:
+        if as_dict(deployment.get("model_info")).get("id") == self.turns_away:
+            self.turns_away = None
+            raise rate_limit(message="agent is busy")
+        return None
+
+
+async def test_an_agent_a_routing_check_turned_away_is_retried_on_the_agent_beside_it(
+    make_core: MakeCore, host: EndpointHost
+):
+    core: Final = make_core(
+        model_list=[
+            deployment("pair", "p1", model="litellm_agent/g", weight=1_000_000),
+            deployment("pair", "p2", model="litellm_agent/g", weight=1),
+            deployment("g", "d1"),
+        ],
+        num_retries=1,
+    )
+    host.lists["callbacks"].append(_TurnsAwayOnce("p1"))
+    await core.acompletion(model="pair", messages=MESSAGES)
+    assert [call.model for call in host.calls] == ["openai/d1"]
+
+
+async def test_an_agent_call_is_retried_when_the_agent_beside_it_reaches_the_group_with_another_key(
+    make_core: MakeCore, host: EndpointHost
+):
+    core: Final = make_core(
+        model_list=[
+            deployment("pair", "p1", model="litellm_agent/g", api_key="sk-one"),
+            deployment("pair", "p2", model="litellm_agent/g", api_key="sk-two"),
+            deployment("g", "d1"),
+        ],
+        num_retries=1,
+    )
+    host.answer("openai/d1", auth_error("rejected"), None)
+    await core.acompletion(model="pair", messages=MESSAGES)
+    assert [call.model for call in host.calls] == ["openai/d1", "openai/d1"]

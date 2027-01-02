@@ -5024,6 +5024,8 @@ class _Driver:
         self._base_level: Final = stream_failure[0] if stream_failure is not None else 0
         # How many fallback hops deep the walk is: the "Successful fallback" lines a served hop logs.
         self._fallback_depth: int = 0
+        # What the group an agent attempt went into raised once its own walk was over.
+        self._group_gave_up_with: BaseException | None = None
         self._level_errors: Final[dict[int, BaseException]] = dict(  # mutable-ok: filled as the call runs
             (stream_failure,) if stream_failure else ()
         )
@@ -5816,12 +5818,41 @@ class _Driver:
             **exits,
             **self._core.pod_scope(failed_pod, sync=self._plan.sync),
             **({"outside_deployment": True} if outside_deployment else {}),
+            # The group an agent names has walked its own retries and fallbacks and cooled its own deployments
+            # down: with no agent beside it that goes elsewhere, a retry would only walk that group again.
+            **(
+                {"outside_deployment": True, "agentic_followup": True}
+                if error is self._group_gave_up_with and self._only_way_into_a_group(call)
+                else {}
+            ),
             # `async_deployment_callback_on_failure` does not run for a sync call, and skips a batch retrieve.
             "uncounted_request": self._plan.sync
             or is_batch_retrieve_call_type(logged.get("call_type"))
             or _raised_before_provider(error),
             "billed_response_tokens": self._billed_response_tokens(call, error),
         }
+
+    def _only_way_into_a_group(self, call: "AttemptCall | None") -> bool:
+        """The attempt went into the group its agent names, and every deployment beside it is that same agent again:
+        one set apart by a key, a base or the group it names is another way in, which a retry may still take."""
+        if call is None:
+            return False
+        port: Final = self._core._port  # pyright: ignore[reportPrivateUsage]  # the driver serves its own core
+        visited: Final = (*self._agent_groups, call.group)
+        if group_behind_the_agent(port, self._plan, call.kwargs, visited) is None:
+            return False
+        agents: Final = [
+            dict(as_str_mapping(beside.get("litellm_params")) or {})
+            for beside in port.group_deployments(model_name=call.group) or ()
+        ]
+        return all(agent == agents[0] for agent in agents)
+
+    def _fallbacks_left(self, request: Mapping[str, object]) -> int:
+        """The hops the caller's walk has left: its own limit, spelled as a call that names a group may spell it
+        (``1``, ``"1"``, ``1.0``), else the router's, less the hops taken to get here."""
+        most: Final = self._core._resolved.max_fallbacks  # pyright: ignore[reportPrivateUsage]  # the driver serves its own core
+        asked: Final = request.get("max_fallbacks")
+        return max((most if asked is None else _lenient_int(asked, most)) - self._fallback_depth, 0)
 
     def _called_pod(self, deployment: Mapping[str, object]) -> KubernetesPod | None:
         if KUBERNETES_POD_ROUTING_KEY not in deployment:
@@ -6345,12 +6376,28 @@ class _Driver:
                 else kwargs
             )
             return core._host.invoke(call.host_op)(**sent)  # pyright: ignore[reportPrivateUsage]  # see above
-        return (core._call_sync if self._sync else core._drive)(  # pyright: ignore[reportPrivateUsage]  # see above
-            self._plan,
-            request_into_the_group(group, kwargs, request, deployment),
-            prepared_already=True,
-            agent_groups=visited,
+        into_the_group: Final = request_into_the_group(
+            group,
+            kwargs,
+            request,
+            deployment,
+            self._fallbacks_left(request),
+            retried_by_the_agent=not self._only_way_into_a_group(call),
         )
+        if not self._sync:
+            return self._walked(core._drive(self._plan, into_the_group, prepared_already=True, agent_groups=visited))  # pyright: ignore[reportPrivateUsage]  # see above
+        try:
+            return core._call_sync(self._plan, into_the_group, prepared_already=True, agent_groups=visited)  # pyright: ignore[reportPrivateUsage]  # see above
+        except Exception as error:
+            self._group_gave_up_with = error
+            raise
+
+    async def _walked(self, walk: Awaitable[object]) -> object:
+        try:
+            return await walk
+        except Exception as error:
+            self._group_gave_up_with = error
+            raise
 
     async def _count_realtime_session(
         self, call: AttemptCall, stream: StreamAttempt, deployment: Mapping[str, object]
