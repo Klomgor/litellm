@@ -221,4 +221,41 @@ describe("SwitchyardRouterForm", () => {
     await waitFor(() => expect(capabilityThreshold).toHaveFocus());
     expect(apiPatch).not.toHaveBeenCalled();
   });
+
+  it("saves the retyped or cleared value when a saved optional Advanced number is erased", async () => {
+    const user = userEvent.setup();
+    const initialWithWindows = {
+      ...VALID_INITIAL,
+      config: {
+        ...VALID_INITIAL.config,
+        models: { ...VALID_INITIAL.config.models, judge: "judge-model" },
+        options: { ...VALID_INITIAL.config.options, recent_window: 5 },
+        classifier: { kind: "llm" as const, recent_turn_window: 3 },
+      },
+    };
+    const savedConfig = () => apiPatch.mock.lastCall?.[1].body.litellm_params.switchyard_router_config;
+
+    renderWithProviders(<SwitchyardRouterForm accessToken="token" initial={initialWithWindows} onSuccess={vi.fn()} />);
+    await user.click(screen.getByText("Advanced settings"));
+    const recentWindow = screen.getByLabelText("Recent window");
+    const recentTurnWindow = screen.getByLabelText("Recent turn window");
+
+    await user.type(recentWindow, "{Backspace}8");
+    await user.type(recentTurnWindow, "{Backspace}8");
+    expect(recentWindow).toHaveValue(8);
+    expect(recentTurnWindow).toHaveValue(8);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(apiPatch).toHaveBeenCalledTimes(1));
+    expect(savedConfig().options.recent_window).toBe(8);
+    expect(savedConfig().classifier.recent_turn_window).toBe(8);
+
+    await user.clear(recentWindow);
+    await user.clear(recentTurnWindow);
+    expect(recentWindow).toHaveValue(null);
+    expect(recentTurnWindow).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(apiPatch).toHaveBeenCalledTimes(2));
+    expect(savedConfig().options.recent_window ?? null).toBeNull();
+    expect(savedConfig().classifier.recent_turn_window ?? null).toBeNull();
+  });
 });

@@ -42,9 +42,9 @@ const LLM_NUMBER_FIELDS = [
 
 type LlmNumberKey = (typeof LLM_NUMBER_FIELDS)[number][0];
 
-const parseLlmNumberInput = (key: LlmNumberKey, raw: string): number | undefined => {
+const parseLlmNumberInput = (key: LlmNumberKey, raw: string): number | null => {
   if (raw !== "") return Number(raw);
-  return key === "recent_turn_window" ? undefined : Number.NaN;
+  return key === "recent_turn_window" ? null : Number.NaN;
 };
 
 const isStructured = (instructions: unknown): instructions is Record<string, unknown> =>
@@ -342,9 +342,7 @@ export default function SwitchyardConfigFields({
                   aria-invalid={field["aria-invalid"]}
                   aria-describedby={field["aria-describedby"]}
                   onBlur={field.onBlur}
-                  onChange={(event) =>
-                    field.onChange(event.target.value === "" ? undefined : Number(event.target.value))
-                  }
+                  onChange={(event) => field.onChange(event.target.value === "" ? null : Number(event.target.value))}
                 />
               )}
             </FormField>
