@@ -20,6 +20,7 @@ import functools
 import importlib
 import json
 import os
+import re
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ from typing import (
     TypeAlias,
     cast,  # noqa: TID251  # validated JSON values need explicit narrowing
 )
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from fastapi import (
     APIRouter,
@@ -51,6 +52,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter
+from starlette.types import Message
 from typing_extensions import ReadOnly, TypedDict
 
 from litellm.proxy.mcp_server.catalog import catalog_operation, public_catalog_operation
@@ -114,6 +116,13 @@ from litellm.repositories.table_repositories import (
 router: Final = APIRouter(prefix="/v1/mcp", tags=["mcp"])
 
 MCP_AVAILABLE: bool = True
+
+_MCP_AUTHORIZE_RETURN_PATH: Final = re.compile(r"/v1/mcp/server/oauth/(?P<server_id>[^/]+)/authorize/?$")
+
+
+async def _no_request_body() -> Message:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
 
 TEMPORARY_MCP_SERVER_TTL_SECONDS: Final = 300
 TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX: Final = "litellm:mcp:temporary_server"
@@ -180,6 +189,7 @@ if MCP_AVAILABLE:
         MCPUserEnvVarsRequest,
         MCPUserEnvVarsStatus,
         NewMCPServerRequest,
+        ProxyException,
         RejectMCPServerRequest,
         SpecialMCPServerName,
         UpdateMCPServerRequest,
@@ -2952,6 +2962,32 @@ if MCP_AVAILABLE:
                 scope=scope,
                 ephemeral_dcr_client=ephemeral_dcr_client,
             )
+
+    async def browser_session_may_authorize(return_to: str, request: Request) -> bool:
+        """Whether ``return_to`` is anything but an MCP OAuth authorize link this browser's session would be refused on"""
+        target: Final = urlsplit(return_to)
+        link: Final = _MCP_AUTHORIZE_RETURN_PATH.search(target.path)
+        if link is None:
+            return True
+        server_id: Final = unquote(link["server_id"])
+        path: Final = link[0].rstrip("/")
+        authorize_request: Final = Request(
+            {
+                **request.scope,
+                "method": "GET",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": target.query.encode(),
+                "path_params": {"server_id": server_id},
+            },
+            _no_request_body,
+        )
+        try:
+            caller: Final = await _mcp_oauth_user_api_key_auth(authorize_request)
+            async with _oauth_server_operation(server_id, caller, request=authorize_request):
+                return True
+        except (HTTPException, ProxyException):
+            return False
 
     @router.post(
         "/server/oauth/{server_id}/token",

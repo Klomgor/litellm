@@ -896,6 +896,40 @@ def test_sso_key_generate_with_sso_still_signs_in_at_the_identity_provider(
     assert response.headers["location"].startswith(_IDP_AUTHORIZE)
 
 
+def test_sso_key_generate_with_sso_gives_the_control_plane_a_session_of_its_own_from_the_identity_provider(
+    client_no_auth, monkeypatch
+):
+    _with_generic_sso(monkeypatch)
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.general_settings", {"control_plane_url": "https://control-plane.example.com"}
+    )
+    session: Final = _dashboard_session_cookie(monkeypatch, _stored_session_key(monkeypatch, _LIVE))
+
+    response: Final = _sso_key_generate(
+        client_no_auth, session=session, return_to="https://control-plane.example.com/ui"
+    )
+
+    assert response.status_code in (302, 303, 307)
+    assert response.headers["location"].startswith(_IDP_AUTHORIZE)
+
+
+def test_sso_key_generate_without_sso_still_resumes_a_signed_in_browser_headed_to_the_control_plane(
+    client_no_auth, monkeypatch
+):
+    _without_sso(monkeypatch)
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.general_settings", {"control_plane_url": "https://control-plane.example.com"}
+    )
+    session: Final = _dashboard_session_cookie(monkeypatch, _stored_session_key(monkeypatch, _LIVE))
+
+    response: Final = _sso_key_generate(
+        client_no_auth, session=session, return_to="https://control-plane.example.com/ui"
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/login/resume")
+
+
 def test_restructure_ui_html_files_handles_nested_routes(tmp_path):
     ui_root = tmp_path / "ui"
     ui_root.mkdir()
@@ -2520,7 +2554,9 @@ async def test_proxy_startup_stops_when_the_requested_salt_key_migration_fails(
         async with proxy_startup_event(FastAPI()):
             pass
 
-    notices: Final = [record.getMessage() for record in caplog.records if "LITELLM_MIGRATE_FROM_SALT_KEY" in record.message]
+    notices: Final = [
+        record.getMessage() for record in caplog.records if "LITELLM_MIGRATE_FROM_SALT_KEY" in record.message
+    ]
     assert len(notices) == 1
     assert "Could not migrate stored values from the LITELLM_MIGRATE_FROM_SALT_KEY key" in notices[0]
     assert prisma.disconnect_calls == 1
@@ -2543,7 +2579,9 @@ async def test_proxy_startup_says_a_lingering_migrate_from_salt_key_variable_can
         async with proxy_startup_event(FastAPI()):
             pass
 
-    notices: Final = [record.getMessage() for record in caplog.records if "LITELLM_MIGRATE_FROM_SALT_KEY" in record.message]
+    notices: Final = [
+        record.getMessage() for record in caplog.records if "LITELLM_MIGRATE_FROM_SALT_KEY" in record.message
+    ]
     assert len(notices) == 1
     assert "you may now delete LITELLM_MIGRATE_FROM_SALT_KEY" in notices[0]
 

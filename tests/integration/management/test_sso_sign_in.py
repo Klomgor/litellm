@@ -389,3 +389,147 @@ def test_sso_sign_in_warns_about_a_claimed_team_that_does_not_exist(tmp_path: Pa
         )
         assert len(warnings) == 1, warnings
         assert missing_team in warnings[0] and existing_team not in warnings[0], warnings[0]
+
+
+def _browser_signed_in_as(gateway: Gateway, subject: str) -> httpx.Client:
+    browser: Final = httpx.Client(follow_redirects=False, trust_env=False, timeout=30)
+    visited: Final = _follow_sign_in_link(gateway, browser, "/sso/key/generate", identity_provider_user=subject)
+    assert visited[-1].startswith(f"{_proxy_url(gateway)}/ui/?login=success"), visited
+    return browser
+
+
+def _proxy_url(gateway: Gateway) -> str:
+    return str(gateway.client.base_url).rstrip("/")
+
+
+def _is_identity_provider_sign_in(url: str) -> bool:
+    return urlparse(url).path == "/authorize" and parse_qs(urlparse(url).query).get("client_id") == [CLIENT_ID]
+
+
+def _follow_sign_in_link(
+    gateway: Gateway, browser: httpx.Client, link: str, *, identity_provider_user: str
+) -> tuple[str, ...]:
+    """Every URL the browser is sent to, ending at the dashboard or the first page outside the gateway"""
+    visited: Final[list[str]] = [f"{_proxy_url(gateway)}{link}"]
+    for _ in range(10):
+        at_idp: Final = _is_identity_provider_sign_in(visited[-1])
+        if visited[-1].startswith(f"{_proxy_url(gateway)}/ui/") or not (
+            at_idp or visited[-1].startswith(_proxy_url(gateway))
+        ):
+            return tuple(visited)
+        hop: Final = browser.get(
+            f"{visited[-1]}&{urlencode({'login_hint': identity_provider_user})}" if at_idp else visited[-1]
+        )
+        if not hop.is_redirect:
+            pytest.fail(f"{visited[-1]} answered {hop.status_code} {hop.text}")
+        visited.append(str(httpx.URL(visited[-1]).join(hop.headers["location"])))
+    pytest.fail(f"sign-in link never left the gateway: {visited}")
+
+
+def _session_key(browser: httpx.Client, gateway: Gateway) -> str:
+    return string_value(jwt.decode(browser.cookies["token"], gateway.key, algorithms=["HS256"])["key"])
+
+
+VENDOR_AUTHORIZE: Final = "https://vendor.example.com/authorize"
+
+
+def _mcp_connect_link(gateway: Gateway, cleanups: contextlib.ExitStack, team: str) -> str:
+    """The sign-in link a connector app opens for an OAuth MCP server that only ``team`` may use"""
+    alias: Final = f"scoped_{uuid.uuid4().hex[:8]}"
+    created: Final = gateway.request(
+        "POST",
+        "/v1/mcp/server",
+        {
+            "alias": alias,
+            "server_name": alias,
+            "url": "https://vendor.example.com/mcp",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "oauth2_flow": "authorization_code",
+            "authorization_url": VENDOR_AUTHORIZE,
+            "token_url": "https://vendor.example.com/token",
+            "credentials": {"client_id": "vendor-client", "client_secret": "vendor-secret"},
+        },
+    )
+    assert created.status_code in (200, 201), created.text
+    server: Final = string_value(JSON_OBJECT.validate_json(created.content)["server_id"])
+    cleanups.callback(gateway.request, "DELETE", f"/v1/mcp/server/{server}")
+    scoped: Final = gateway.request(
+        "POST", "/team/update", {"team_id": team, "object_permission": {"mcp_servers": [server]}}
+    )
+    assert scoped.status_code == 200, scoped.text
+    authorize: Final = urlencode(
+        {
+            "redirect_uri": "http://127.0.0.1:1/callback",
+            "state": "connector-state",
+            "code_challenge": base64.urlsafe_b64encode(b"c" * 32).rstrip(b"=").decode(),
+            "code_challenge_method": "S256",
+            "response_type": "code",
+        }
+    )
+    return f"/sso/key/generate?{urlencode({'return_to': f'/v1/mcp/server/oauth/{server}/authorize?{authorize}'})}"
+
+
+def test_an_mcp_connect_link_signs_in_the_identity_provider_account_when_the_open_session_is_refused_the_server(
+    tmp_path: Path,
+) -> None:
+    outsider: Final = f"sso-outsider-{uuid.uuid4().hex[:12]}"
+    member: Final = f"sso-member-{uuid.uuid4().hex[:12]}"
+    with _sso_gateway(tmp_path, {}) as gateway, gateway.scenario() as scenario, contextlib.ExitStack() as cleanups:
+        for subject in (outsider, member):
+            cleanups.callback(_delete_user, gateway, subject)
+        browser: Final = _browser_signed_in_as(gateway, outsider)
+        cleanups.callback(browser.close)
+        member_browser: Final = _browser_signed_in_as(gateway, member)
+        cleanups.callback(member_browser.close)
+        team: Final = scenario.team()
+        joined: Final = gateway.request(
+            "POST", "/team/member_add", {"team_id": team, "member": {"user_id": member, "role": "user"}}
+        )
+        assert joined.status_code == 200, joined.text
+        connect: Final = _mcp_connect_link(gateway, cleanups, team)
+
+        switched: Final = _follow_sign_in_link(gateway, browser, connect, identity_provider_user=member)
+        resumed: Final = _follow_sign_in_link(gateway, member_browser, connect, identity_provider_user=outsider)
+
+        assert switched[-1].startswith(VENDOR_AUTHORIZE), switched
+        assert jwt.decode(browser.cookies["token"], gateway.key, algorithms=["HS256"])["user_id"] == member
+        assert resumed[-1].startswith(VENDOR_AUTHORIZE), resumed
+        assert [url for url in resumed if _is_identity_provider_sign_in(url)] == [], resumed
+
+
+def test_a_control_plane_sign_out_leaves_the_worker_session_it_was_opened_from_signed_in(tmp_path: Path) -> None:
+    subject: Final = f"sso-worker-{uuid.uuid4().hex[:12]}"
+    control_plane: Final = "https://control-plane.example.com"
+    with (
+        _sso_gateway(tmp_path, {}, {"control_plane_url": control_plane}) as gateway,
+        contextlib.ExitStack() as cleanups,
+    ):
+        cleanups.callback(_delete_user, gateway, subject)
+        browser: Final = _browser_signed_in_as(gateway, subject)
+        cleanups.callback(browser.close)
+        worker_key: Final = _session_key(browser, gateway)
+
+        handed_off: Final = _follow_sign_in_link(
+            gateway,
+            browser,
+            f"/sso/key/generate?{urlencode({'return_to': f'{control_plane}/ui'})}",
+            identity_provider_user=subject,
+        )
+        assert handed_off[-1].startswith(f"{control_plane}/ui?"), handed_off
+        exchanged: Final = httpx.post(
+            f"{_proxy_url(gateway)}/v3/login/exchange",
+            json={"code": parse_qs(urlparse(handed_off[-1]).query)["code"][0]},
+            trust_env=False,
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        control_plane_key: Final = string_value(
+            jwt.decode(
+                string_value(JSON_OBJECT.validate_json(exchanged.content)["token"]), gateway.key, algorithms=["HS256"]
+            )["key"]
+        )
+        signed_out: Final = gateway.request("POST", "/session/logout", key=control_plane_key)
+        assert signed_out.status_code == 200, signed_out.text
+
+        assert gateway.request("GET", "/key/info", key=worker_key).status_code == 200
+        assert gateway.request("GET", "/key/info", key=control_plane_key).status_code == 401

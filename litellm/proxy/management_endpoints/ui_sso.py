@@ -1371,7 +1371,8 @@ async def google_login(
     base_url: Final = get_browser_redirect_url(str(request.base_url)).rstrip("/")
     resumable: Final = return_to is not None and not is_cli_sso_login
     resumable_session: Final = await live_browser_session_key(request) if resumable else None
-    if resumable_session is not None and resumable_session[0] == resumable_session[1].user_id:
+    signed_in: Final = resumable_session is not None and resumable_session[0] == resumable_session[1].user_id
+    if signed_in and return_to is not None and await _session_can_resume(return_to, request):
         resume_response: Final = _login_form_redirect(f"{base_url}/login/resume", clear_session=False)
         _persist_return_to_cookie(resume_response, return_to, request)
         return resume_response
@@ -1434,10 +1435,24 @@ async def google_login(
             f"{base_url}/ui/login?{urlencode({'redirect_to': cli_return_path})}", clear_session=session is None
         )
     login_response: Final = _login_form_redirect(
-        f"{base_url}/ui/login", clear_session=return_to is not None and session is None
+        f"{base_url}/login/resume" if signed_in else f"{base_url}/ui/login",
+        clear_session=return_to is not None and session is None,
     )
     _persist_return_to_cookie(login_response, return_to, request)
     return login_response
+
+
+async def _session_can_resume(return_to: str, request: Request) -> bool:
+    """Whether a signed-in browser reaches ``return_to`` on the session it holds. A control plane gets a session
+    of its own from the identity provider, and an MCP OAuth authorize link the session's account is refused on
+    gets the account the identity provider signs in"""
+    if not _is_same_origin_return_path(return_to):
+        return False
+    from litellm.proxy.management_endpoints import mcp_management_endpoints
+
+    if not mcp_management_endpoints.MCP_AVAILABLE:
+        return True
+    return await mcp_management_endpoints.browser_session_may_authorize(return_to, request)
 
 
 def _login_form_redirect(url: str, *, clear_session: bool) -> RedirectResponse:
@@ -2871,7 +2886,8 @@ async def saml_callback(request: Request):
     relay_state: Final = post_data.get("RelayState")
     cp_return_to: Final[str | None] = (
         relay_state
-        if isinstance(relay_state, str) and SSOAuthenticationHandler.validate_return_to(relay_state)
+        if isinstance(relay_state, str)
+        and (_is_same_origin_return_path(relay_state) or SSOAuthenticationHandler.validate_return_to(relay_state))
         else None
     )
 

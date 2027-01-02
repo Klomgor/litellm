@@ -952,6 +952,19 @@ def test_saml_sign_in_carrying_return_to_ends_up_on_the_dashboard(
     assert urlparse(callback.headers["location"]).path.startswith("/ui"), callback.headers["location"]
 
 
+def test_saml_sign_in_returns_the_browser_to_the_gateway_path_it_asked_for(
+    saml: OwnedProxy, saml_idp: SamlIdp, gateway_module: Gateway
+) -> None:
+    proxy: Final = saml.gateway
+    email: Final = f"saml-return-path-{uuid.uuid4().hex[:12]}@example.com"
+    target: Final = "/v1/mcp/server/oauth/some-server/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fcallback"
+    with gateway_module.scenario() as scenario, _browser() as browser:
+        _forget_sign_in(scenario, email)
+        _, callback = _saml_round_trip(proxy, saml_idp, browser, {"return_to": target}, email)
+    assert callback.status_code == 303 and _session(callback) is not None, f"{callback.status_code} {callback.text}"
+    assert callback.headers["location"] == target
+
+
 @pytest.mark.parametrize("entry", ["/sso/key/generate", "/sso/saml/login"])
 def test_saml_return_to_shaped_like_a_cli_login_never_completes_it(
     saml: OwnedProxy, saml_idp: SamlIdp, gateway_module: Gateway, entry: str
