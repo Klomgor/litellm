@@ -1583,8 +1583,8 @@ class _DiscoveryCache(Generic[_DiscoveryPage]):
         if self._ttl <= 0:
             return await (self._fetch_uncached(fetch) if isolate_uncached else fetch())
         entry: Final[object] = self._entries.get_cache(json.dumps(key))
-        if entry is not None:
-            expires_at, payload = _DISCOVERY_ENTRY.validate_python(entry)
+        if isinstance(entry, bytes):
+            expires_at, payload = _DISCOVERY_ENTRY.validate_json(entry)
             remaining: Final = max(0, int((expires_at - self._clock()) * 1000))
             if remaining > 0:
                 return self._adapter.validate_json(payload).model_copy(update={"ttl_ms": remaining})

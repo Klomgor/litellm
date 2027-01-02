@@ -506,6 +506,26 @@ def test_a_forgotten_secret_is_read_from_cyberark_again(cyberark_env: None) -> N
     assert (first, cached, reread) == ("before-rotation", "before-rotation", "after-rotation")
 
 
+@pytest.mark.parametrize("stored", ["20270102", '{"type": "service_account"}', "true"])
+def test_a_cached_cyberark_secret_is_the_same_string_cyberark_returned(cyberark_env: None, stored: str) -> None:
+    sync_client = MagicMock()
+    sync_client.client.post.return_value = create_mock_response(status_code=200, text="mock-token")
+    sync_client.client.get.side_effect = [
+        create_mock_response(status_code=200, text=stored),
+        create_mock_response(status_code=200, text="read-again"),
+    ]
+
+    with (
+        patch("litellm.proxy.proxy_server.premium_user", True),
+        patch("litellm.secret_managers.cyberark_secret_manager.get_httpx_client", return_value=sync_client),
+    ):
+        manager = CyberArkSecretManager()
+        first = manager.sync_read_secret("UPSTREAM_API_KEY")
+        cached = manager.sync_read_secret("UPSTREAM_API_KEY")
+
+    assert (first, cached) == (stored, stored)
+
+
 def test_a_read_that_started_before_a_secret_was_forgotten_does_not_cache_the_old_value(cyberark_env: None) -> None:
     release, first_request = threading.Event(), threading.Event()
 

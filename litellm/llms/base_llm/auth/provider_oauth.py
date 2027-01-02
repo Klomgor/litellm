@@ -195,5 +195,5 @@ def provider_oauth_token(
         remaining: Final = lifetime - (monotonic() - started)
         ttl: Final = remaining - min(30.0, lifetime * 0.1)
         if ttl > 0:
-            _TOKENS.set_cache(cache_key, json.dumps(token.access_token), ttl=ttl)
+            _TOKENS.set_cache(cache_key, token.access_token, ttl=ttl)
         return token.access_token

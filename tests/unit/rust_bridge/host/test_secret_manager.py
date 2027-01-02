@@ -557,7 +557,7 @@ async def test_public_cyberark_reads_reuse_authentication_and_cached_values(
         assert inspect.iscoroutine(pending)
         assert server.requests == []
         assert await asyncio.create_task(pending) == '"secret-value"'
-        assert manager.sync_read_secret("KEY", timeout=0) == "secret-value"
+        assert manager.sync_read_secret("KEY", timeout=0) == '"secret-value"'
         assert tuple(request.path for request in server.requests) == (
             "/authn/account/reader/authenticate",
             "/secrets/account/variable/KEY",

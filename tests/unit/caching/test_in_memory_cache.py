@@ -123,6 +123,14 @@ def test_in_memory_cache_max_size_per_item():
     assert result is False
 
 
+@pytest.mark.parametrize("value", ["123", "true", '{"a": 1}', "[1, 2]", "null", "hello"])
+def test_in_memory_cache_returns_a_stored_string_unchanged(value: str) -> None:
+    in_memory_cache: Final = InMemoryCache()
+    in_memory_cache.set_cache(key="key", value=value)
+
+    assert in_memory_cache.get_cache(key="key") == value
+
+
 def _response_cache(monkeypatch: pytest.MonkeyPatch, max_size_per_item: int) -> BaseCache:
     monkeypatch.setattr(in_memory_cache_module, "MAX_SIZE_PER_ITEM_IN_MEMORY_CACHE_IN_KB", max_size_per_item)
     return Cache(type=LiteLLMCacheType.LOCAL).cache
