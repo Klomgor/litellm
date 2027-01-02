@@ -899,6 +899,37 @@ def test_chat_tool_choice_mode_reaches_the_responses_api_as_sent(
     assert request["tool_choice"] == tool_choice
 
 
+@pytest.mark.parametrize("model", [f"bedrock/{MODEL}", f"bedrock/responses/{MODEL}"])
+@pytest.mark.parametrize("tool_choice", [None, "auto"])
+def test_sync_chat_tool_call_reaches_the_deployment_api_base_over_the_env_runtime_endpoint(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, model: str, tool_choice: str | None
+) -> None:
+    monkeypatch.setenv("AWS_BEDROCK_RUNTIME_ENDPOINT", "https://env-egress.example.com")
+    reply: Final = {
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "output": [{"type": "function_call", "name": "lookup_color", "call_id": "call_test", "arguments": "{}"}],
+    }
+    deployment_route: Final = respx_mock.post("https://gateway.example.com/openai/v1/responses").respond(json=reply)
+    env_route: Final = respx_mock.post("https://env-egress.example.com/openai/v1/responses").respond(json=reply)
+    response: Final = litellm.completion(
+        model=model,
+        model_info={"mode": "responses"},
+        api_base="https://gateway.example.com",
+        aws_region_name="us-east-1",
+        api_key="synthetic-bedrock-token",
+        messages=[{"role": "user", "content": "Look up blue."}],
+        tools=[
+            {"type": "function", "function": {"name": "lookup_color", "parameters": {"type": "object", "properties": {}}}}
+        ],
+        tool_choice=tool_choice,
+    )
+    assert (deployment_route.call_count, env_route.call_count) == (1, 0)
+    assert response.choices[0].message.tool_calls[0].function.name == "lookup_color"
+
+
 @pytest.mark.parametrize("response_format", [None, {"type": "text"}])
 @pytest.mark.parametrize("tool_choice", ["auto", "required"])
 def test_chat_tool_choice_mode_survives_a_param_that_keeps_converse_mapping(

@@ -1948,14 +1948,20 @@ def bedrock_responses_bridge_api_base(api_base: str | None, aws_bedrock_runtime_
 
 
 def bedrock_responses_bridge_call_params(
-    optional_params: Mapping[str, object], litellm_params: Mapping[str, object], api_base: str | None
+    optional_params: Mapping[str, object],
+    litellm_params: Mapping[str, object],
+    api_base: str | None,
+    *,
+    env_runtime_endpoint_outranks_api_base: bool,
 ) -> tuple[Mapping[str, object], Mapping[str, object]]:
     return (
         bedrock_responses_bridge_optional_params(optional_params),
         {
             **litellm_params,
             "api_base": bedrock_responses_bridge_api_base(api_base, litellm_params.get("aws_bedrock_runtime_endpoint")),
-        },
+        }
+        if env_runtime_endpoint_outranks_api_base
+        else litellm_params,
     )
 
 

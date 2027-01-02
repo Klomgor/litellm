@@ -5094,6 +5094,7 @@ def _responses_bridge_request_params(
     drop_params: bool,
     streams_upstream: bool | None,
     routing_kwargs: Mapping[str, object],
+    is_async: bool,
 ) -> _ResponsesBridgeParams | None:
     bridges_bedrock: Final = _bridges_bedrock_to_responses(
         custom_llm_provider, model, request_params, routing_kwargs.get("additional_drop_params"), deployment_model_info
@@ -5110,6 +5111,7 @@ def _responses_bridge_request_params(
             ),
             litellm_params,
             api_base,
+            env_runtime_endpoint_outranks_api_base=is_async,
         )
         if bridges_bedrock
         else (optional_params, litellm_params)
@@ -6179,6 +6181,7 @@ def completion(
             drop_params=drop_unsupported_reasoning,
             streams_upstream=dispatch_stream,
             routing_kwargs=routing_kwargs,
+            is_async=acompletion is True,
         )
         if responses_bridge_params is not None:
             from litellm.completion_extras import responses_api_bridge
