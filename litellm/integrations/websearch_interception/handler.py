@@ -723,6 +723,7 @@ class WebSearchInterceptionLogger(CustomLogger):
 
     wants_chat_completion_hooks_on_bridged_chat: ClassVar[bool] = True
     server_fulfilled_tool_names: ClassVar[frozenset[str]] = frozenset({LITELLM_WEB_SEARCH_TOOL_NAME})
+    server_fulfilled_tools_are_caller_requested: ClassVar[bool] = True
 
     def __init__(
         self,

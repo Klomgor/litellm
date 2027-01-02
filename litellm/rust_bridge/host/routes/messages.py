@@ -2387,7 +2387,9 @@ async def agentic_response(
         raise
 
 
-def _agentic_stream(stream: AsyncStream, call: _AgenticCall, held: frozenset[str]) -> object:
+def _agentic_stream(
+    stream: AsyncStream, call: _AgenticCall, held: frozenset[str], runs_caller_requested_tools: bool
+) -> object:
     from litellm.llms.anthropic.messages.native.agentic_streaming_iterator import AgenticAnthropicStreamingIterator
     from litellm.llms.anthropic.messages.native.streaming_iterator import (
         AnthropicMessagesStreamHiddenParams,
@@ -2407,6 +2409,7 @@ def _agentic_stream(stream: AsyncStream, call: _AgenticCall, held: frozenset[str
             kwargs=call.kwargs,
             hold_back=bool(held),
             server_fulfilled_tool_names=held,
+            runs_caller_requested_tools=runs_caller_requested_tools,
         ),
         hidden_params=cast(  # cast-ok: the stream's stamped hidden params, shared as Python's handler shares them
             AnthropicMessagesStreamHiddenParams,
@@ -2436,7 +2439,10 @@ def agentic_stream(
     held: Final = BaseLLMHTTPHandler._server_fulfilled_tools_in_request(  # pyright: ignore[reportPrivateUsage]  # the handler's own hold-back gate
         logging_obj=logger, tools=call.params.get("tools")
     )
-    wrap: Final = functools.partial(_agentic_stream, call=call, held=held)
+    caller_requested: Final = BaseLLMHTTPHandler._holds_back_caller_requested_tools(  # pyright: ignore[reportPrivateUsage]  # the handler's own gate for delivering a refusal
+        logging_obj=logger, held_back=held
+    )
+    wrap: Final = functools.partial(_agentic_stream, call=call, held=held, runs_caller_requested_tools=caller_requested)
     head.agentic = wrap  # rebind-ok: the head carries the stream wrapper back
 
 

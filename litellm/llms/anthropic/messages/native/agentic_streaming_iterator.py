@@ -314,6 +314,7 @@ class AgenticAnthropicStreamingIterator:
         kwargs: Mapping[str, object],
         hold_back: bool = False,
         server_fulfilled_tool_names: frozenset[str] = frozenset(),
+        runs_caller_requested_tools: bool = False,
         ping_interval_seconds: float = HOLD_BACK_PING_INTERVAL_SECONDS,
     ):
         self._inner: Final[AsyncIterator[bytes]] = completion_stream.__aiter__()
@@ -327,6 +328,7 @@ class AgenticAnthropicStreamingIterator:
         self._kwargs = kwargs
         self._hold_back = hold_back
         self._server_fulfilled_tool_names = server_fulfilled_tool_names
+        self._runs_caller_requested_tools: Final = runs_caller_requested_tools
         self._ping_interval_seconds = ping_interval_seconds
 
         self._collected_bytes: list[bytes] = []
@@ -351,6 +353,13 @@ class AgenticAnthropicStreamingIterator:
         """Whether the caller is sent something other than the provider's stream: its held tool call replaced by
         the follow-up answer."""
         return self._hold_back
+
+    @property
+    def runs_caller_requested_tools(self) -> bool:
+        """Whether the held-back tools include one the caller asked for (web search), so a refusal is the caller's
+        answer. A stream holding back only tools LiteLLM added to the request (retrieval of compressed content)
+        answers a refusal as a plain stream does."""
+        return self._hold_back and self._runs_caller_requested_tools
 
     def __aiter__(self):
         return self

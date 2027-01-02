@@ -3710,6 +3710,9 @@ class BaseLLMHTTPHandler:
                 kwargs=kwargs_for_agentic,
                 hold_back=bool(held_back_tool_names),
                 server_fulfilled_tool_names=held_back_tool_names,
+                runs_caller_requested_tools=self._holds_back_caller_requested_tools(
+                    logging_obj=logging_obj, held_back=held_back_tool_names
+                ),
             )
             return AnthropicMessagesStreamingResponse(
                 completion_stream=initial_response,
@@ -6947,6 +6950,15 @@ class BaseLLMHTTPHandler:
             for cb in _custom_logger_callbacks(logging_obj)
             for name in getattr(cb, "server_fulfilled_tool_names", frozenset())
             if has_tool_with_name(tools, name)
+        )
+
+    @staticmethod
+    def _holds_back_caller_requested_tools(logging_obj: LiteLLMLoggingObj, held_back: frozenset[str]) -> bool:
+        """Whether the held-back tools include one the caller asked for (web search), as opposed to only the ones
+        LiteLLM added to the request (``litellm_content_retrieve``, ``headroom_retrieve``)."""
+        return any(
+            cb.server_fulfilled_tools_are_caller_requested and not held_back.isdisjoint(cb.server_fulfilled_tool_names)
+            for cb in _custom_logger_callbacks(logging_obj)
         )
 
     @staticmethod

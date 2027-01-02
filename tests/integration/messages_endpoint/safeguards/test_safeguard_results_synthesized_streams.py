@@ -87,9 +87,15 @@ REFUSAL_STOP_DETAILS: Final[Mapping[str, JsonValue]] = {
 }
 _FRAME_BOUNDARY: Final = re.compile(rb"(?<=\n\n)")
 
+COMPRESSION_TRIGGER_TOKENS: Final = 1500
+CONTENT_RETRIEVE_TOOL_NAME: Final = "litellm_content_retrieve"
 LITELLM_SETTINGS: Final[Mapping[str, JsonValue]] = {
-    "callbacks": ["websearch_interception"],
-    "websearch_interception_params": {"enabled_providers": ["anthropic", "deepseek"], "search_tool_name": "tavily-search"},
+    "callbacks": ["websearch_interception", "compression_interception"],
+    "websearch_interception_params": {
+        "enabled_providers": ["anthropic", "deepseek"],
+        "search_tool_name": "tavily-search",
+    },
+    "compression_interception_params": {"compression_trigger": COMPRESSION_TRIGGER_TOKENS, "compression_target": 500},
 }
 
 
@@ -202,6 +208,27 @@ def search_body(model: str, request_nonce: str) -> Mapping[str, JsonValue]:
     return auto_mode_body(model, request_nonce, tools=[dict(WEB_SEARCH_TOOL)], prompt="search the web for", **NO_CACHE)
 
 
+def compressible_body(model: str, request_nonce: str) -> Mapping[str, JsonValue]:
+    """A conversation long enough to pass ``COMPRESSION_TRIGGER_TOKENS``, so compression interception rewrites it and
+    adds its ``litellm_content_retrieve`` tool."""
+    turns: Final[Sequence[JsonValue]] = [
+        {"role": role, "content": f"turn {turn}: " + " ".join(f"log line {turn}-{line}" for line in range(220))}
+        for turn, role in enumerate(("user", "assistant") * 4)
+    ]
+    return auto_mode_body(
+        model,
+        request_nonce,
+        tools=[],
+        messages=[*turns, {"role": "user", "content": f"summarise the logs above {request_nonce}"}],
+        **NO_CACHE,
+    )
+
+
+def tool_names(request: Request) -> tuple[JsonValue, ...]:
+    tools: Final = request_json(request).get("tools")
+    return tuple(object_value(tool).get("name") for tool in tools) if isinstance(tools, list) else ()
+
+
 def message_delta(raw: bytes) -> Mapping[str, JsonValue]:
     deltas: Final = tuple(
         object_value(event["delta"]) for event in sse_events(raw) if event.get("type") == "message_delta"
@@ -274,6 +301,31 @@ def test_intercepted_refusal_stream_with_a_content_policy_fallback_delivers_the_
     assert targets(synthesizing, request_nonce) == (PRIMARY_TARGET,)
 
 
+def test_compressed_refusal_stream_with_a_content_policy_fallback_delivers_the_fallback_answer(
+    synthesizing: Rig,
+) -> None:
+    request_nonce: Final = nonce()
+    identity: Final = tool_id(request_nonce)
+    fallback_answer: Final = f"fallback answer {request_nonce}"
+    synthesizing.register(
+        request_nonce,
+        by_target(
+            {
+                PRIMARY_TARGET: claude_backend(refusal(identity), refusal_fields()),
+                FALLBACK_TARGET: claude_backend(answer(f"{identity}f", fallback_answer), {}),
+            }
+        ),
+    )
+    status, raw = synthesizing.stream(compressible_body(PRIMARY_MODEL, request_nonce))
+    assert status == 200, raw
+    received: Final = synthesizing.received(request_nonce)
+    assert tuple(urlsplit(request.target).path for request in received) == (PRIMARY_TARGET, FALLBACK_TARGET), raw
+    assert tuple(tool_names(request) for request in received) == ((CONTENT_RETRIEVE_TOOL_NAME,),) * 2, raw
+    assert message_delta(raw) == {"stop_reason": "end_turn", "stop_sequence": None}, raw
+    assert streamed_text(raw) == fallback_answer, raw
+    assert b'"refusal"' not in raw, raw
+
+
 def test_intercepted_refusal_stream_with_response_caching_delivers_the_refusal_without_falling_back(
     synthesizing: Rig,
 ) -> None:
@@ -311,7 +363,9 @@ def test_intercepted_refusal_stream_with_proxy_classified_safeguards_delivers_th
         request_nonce,
         by_target(
             {
-                PROXY_CLASSIFIED_TARGET: claude_backend(refusal(identity), {"stop_details": dict(REFUSAL_STOP_DETAILS)}),
+                PROXY_CLASSIFIED_TARGET: claude_backend(
+                    refusal(identity), {"stop_details": dict(REFUSAL_STOP_DETAILS)}
+                ),
                 FALLBACK_TARGET: claude_backend(answer(f"{identity}f", f"fallback answer {request_nonce}"), {}),
             }
         ),

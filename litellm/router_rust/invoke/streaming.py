@@ -2479,10 +2479,11 @@ def _anthropic_stream_error_is_gateway_verdict(chunk: object) -> bool:
     return is_server_fulfilled_tool_leak_error(chunk)
 
 
-def _holds_back_server_fulfilled_tools(source_iterator: object) -> bool:
-    """Whether the stream runs tools LiteLLM fulfils itself (web search interception), so a refusal is delivered
-    as is: a fallback would rerun the tools the loop already ran."""
-    return getattr(source_iterator, "holds_back_server_fulfilled_tools", False) is True
+def _runs_caller_requested_tools(source_iterator: object) -> bool:
+    """Whether the stream runs a tool the caller asked for that LiteLLM fulfils itself (web search interception),
+    so a refusal is delivered as is: a fallback would rerun the tools the loop already ran. A tool LiteLLM added
+    to the request (retrieval of compressed content) leaves the refusal to the fallback, as on a plain stream."""
+    return getattr(source_iterator, "runs_caller_requested_tools", False) is True
 
 
 def _anthropic_stream_should_decline_fallback(has_generated_content: bool, error: MidStreamFallbackError) -> bool:
@@ -2628,7 +2629,7 @@ def wrap_anthropic_stream(
 
     source_iterator: Final = response
     replays_a_finished_agentic_turn: Final = isinstance(source_iterator, FakeAnthropicMessagesStreamIterator)
-    runs_an_agentic_loop: Final = replays_a_finished_agentic_turn or _holds_back_server_fulfilled_tools(source_iterator)
+    runs_an_agentic_loop: Final = replays_a_finished_agentic_turn or _runs_caller_requested_tools(source_iterator)
     model: Final = attempt.group
     usage: Final = _AnthropicStreamUsage()
     attempt.take_outcome()

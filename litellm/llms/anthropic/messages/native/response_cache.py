@@ -59,8 +59,8 @@ class AnthropicMessagesStreamCacheWriter:
         return getattr(self.stream, "has_buffered_provider_output", False) is True
 
     @property
-    def holds_back_server_fulfilled_tools(self) -> bool:
-        return getattr(self.stream, "holds_back_server_fulfilled_tools", False) is True
+    def runs_caller_requested_tools(self) -> bool:
+        return getattr(self.stream, "runs_caller_requested_tools", False) is True
 
     @property
     def litellm_logging_obj(self) -> "LiteLLMLoggingObj | None":

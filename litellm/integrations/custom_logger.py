@@ -80,6 +80,9 @@ class CustomLogger:  # https://docs.litellm.ai/docs/observability/custom_callbac
     reads_original_response: ClassVar[bool] = False
     # Class variables or attributes
     server_fulfilled_tool_names: ClassVar[frozenset[str]] = frozenset()
+    # Whether the caller asked for those tools (web search), as opposed to LiteLLM adding them to the caller's
+    # request (retrieval of compressed content). A refused stream that runs a caller's tools is delivered as is.
+    server_fulfilled_tools_are_caller_requested: ClassVar[bool] = False
     wants_failed_prompt_token_estimate: ClassVar[bool] = False
     wants_chat_completion_hooks_on_bridged_chat: ClassVar[bool] = False
     runs_on_no_log_requests: ClassVar[bool] = False
