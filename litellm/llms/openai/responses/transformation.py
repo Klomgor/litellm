@@ -31,6 +31,7 @@ from litellm.litellm_core_utils.llm_response_utils.convert_dict_to_response impo
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     drop_non_python_regex_patterns,
     flatten_combinators_and_drop_non_python_regex_patterns,
+    strict_schemas_update,
 )
 from litellm.litellm_core_utils.prompt_templates.prompt_cache_breakpoint_utils import (
     cache_control_as_prompt_cache_breakpoint,
@@ -728,6 +729,8 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
             },
         )
 
+        if self._targets_openai_api(litellm_params):
+            final_request_params.update(strict_schemas_update(final_request_params))
         return final_request_params
 
     def _system_item_placement(
@@ -762,7 +765,8 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         model: str,
         litellm_params: GenericLiteLLMParams,
     ) -> Mapping[str, object]:
-        return {**extra_body, **self._prompt_cache_options_with_original_comparison_id(extra_body)}
+        merged: Final = {**extra_body, **self._prompt_cache_options_with_original_comparison_id(extra_body)}
+        return {**merged, **strict_schemas_update(merged)} if self._targets_openai_api(litellm_params) else merged
 
     def _prompt_cache_options_with_original_comparison_id(self, params: Mapping[str, object]) -> Mapping[str, object]:
         options: Final = as_str_mapping(params.get("prompt_cache_options"))

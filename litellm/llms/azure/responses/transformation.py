@@ -17,6 +17,7 @@ from litellm.litellm_core_utils.prompt_templates.prompt_cache_breakpoint_utils i
 )
 from litellm.litellm_core_utils.url_utils import encode_url_path_segment
 from litellm.llms.azure.chat.gpt_reasoning_transformation import AzureOpenAIGPT5Config
+from litellm.llms.azure.chat.gpt_transformation import azure_strict_schemas_update
 from litellm.llms.azure.common_utils import BaseAzureLLM
 from litellm.llms.azure.ptu_capacity import is_str_keyed_mapping
 from litellm.llms.base_llm.chat.transformation import BaseLLMException, RelayOnlyBodyLLMException
@@ -35,6 +36,7 @@ else:
     LiteLLMLoggingObj = Any
 
 _DECODED_JSON: Final = TypeAdapter(object)
+_REQUEST_BODY: Final = TypeAdapter(dict[str, object])
 _AZURE_RESPONSES_PROMPT_CACHE_BREAKPOINT: Final = TypeAdapter(AzureResponsesPromptCacheBreakpoint)
 
 
@@ -215,13 +217,39 @@ class AzureOpenAIResponsesAPIConfig(OpenAIResponsesAPIConfig):
                     new_tools.append(tool)
             response_api_optional_request_params["tools"] = new_tools
 
-        return super().transform_responses_api_request(
-            model=stripped_model_name,
-            input=input,
-            response_api_optional_request_params=response_api_optional_request_params,
-            litellm_params=litellm_params,
-            headers=headers,
+        request: Final = _REQUEST_BODY.validate_python(
+            super().transform_responses_api_request(
+                model=stripped_model_name,
+                input=input,
+                response_api_optional_request_params=response_api_optional_request_params,
+                litellm_params=litellm_params,
+                headers=headers,
+            )
         )
+        request.update(self._strict_schemas_update(model, request, litellm_params))
+        return request
+
+    def transform_extra_body(
+        self,
+        extra_body: Mapping[str, object],
+        request: Mapping[str, object],
+        model: str,
+        litellm_params: GenericLiteLLMParams,
+    ) -> Mapping[str, object]:
+        merged: Final = super().transform_extra_body(
+            extra_body=extra_body, request=request, model=model, litellm_params=litellm_params
+        )
+        return {**merged, **self._strict_schemas_update(model, merged, litellm_params)}
+
+    @staticmethod
+    def _strict_schemas_update(
+        model: str, params: Mapping[str, object], litellm_params: GenericLiteLLMParams
+    ) -> Mapping[str, object]:
+        model_info: Final[object] = getattr(litellm_params, "model_info", None)
+        base_model: Final[object] = getattr(litellm_params, "base_model", None) or (
+            model_info.get("base_model") if is_str_keyed_mapping(model_info) else None
+        )
+        return azure_strict_schemas_update(model, params, {"base_model": base_model})
 
     def get_complete_url(
         self,

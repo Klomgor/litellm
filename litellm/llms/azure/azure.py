@@ -51,7 +51,7 @@ from ..openai.common_utils import (
     model_dump_provider_response,
     upstream_error_response,
 )
-from .chat.gpt_transformation import azure_strict_response_format_update
+from .chat.gpt_transformation import azure_strict_schemas_update
 from .common_utils import (
     AzureOpenAIError,
     BaseAzureLLM,
@@ -220,7 +220,7 @@ class AzureChatCompletion(BaseAzureLLM, BaseLLM):
 
                 data: dict[str, object] = {"model": None, "messages": messages, **optional_params}
                 data.update(
-                    azure_strict_response_format_update(
+                    azure_strict_schemas_update(
                         model,
                         data,
                         litellm_params,  # pyright: ignore[reportUnknownArgumentType]  # this handler takes litellm_params untyped

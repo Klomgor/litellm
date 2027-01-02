@@ -452,6 +452,48 @@ def strict_response_format_update(optional_params: Mapping[str, object]) -> Mapp
     return _NO_UPDATE if rewritten is response_format else MappingProxyType({"response_format": rewritten})
 
 
+def strict_text_format_update(optional_params: Mapping[str, object]) -> Mapping[str, object]:
+    """:func:`strict_response_format_update` for the ``text`` param of the Responses API."""
+    text: Final = _schema_at(optional_params, "text")
+    text_format: Final = None if text is None else _schema_at(text, "format")
+    if text is None or text_format is None or text_format.get("strict") is not True:
+        return _NO_UPDATE
+    rewritten: Final = with_sanitized_schema_at(text, ("format", "schema"), _annotated_refs_under_any_of)
+    return _NO_UPDATE if rewritten is text else MappingProxyType({"text": rewritten})
+
+
+def strict_tools_update(optional_params: Mapping[str, object]) -> Mapping[str, object]:
+    """:func:`strict_response_format_update` for strict function tools in the chat or the Responses shape,
+    including the ones inside a namespace tool."""
+    tools: Final = optional_params.get("tools")
+    entries: Final = _SCHEMA_LIST.validate_python(tools) if isinstance(tools, list) else ()
+    rewritten: Final = [_strict_tool_rewritten(entry) for entry in entries]
+    is_unchanged: Final = all(new is old for new, old in zip(rewritten, entries, strict=True))
+    return _NO_UPDATE if is_unchanged else MappingProxyType({"tools": rewritten})
+
+
+def _strict_tool_rewritten(tool: object) -> object:
+    fields: Final = _schema_at({"tool": tool}, "tool")
+    if fields is None:
+        return tool
+    function: Final = _schema_at(fields, "function")
+    declaration: Final = fields if function is None else function
+    nested_update: Final = strict_tools_update(fields)
+    nested: Final = {**fields, **nested_update} if nested_update else fields
+    if declaration.get("strict") is not True:
+        return nested
+    path: Final = ("parameters",) if function is None else ("function", "parameters")
+    return with_sanitized_schema_at(nested, path, _annotated_refs_under_any_of)
+
+
+def strict_schemas_update(request: Mapping[str, object]) -> Mapping[str, object]:
+    """What to send in place of every strict schema in ``request`` that OpenAI refuses for a ``$ref`` next to
+    annotations: the chat ``response_format``, the Responses ``text``, and the function ``tools``."""
+    return MappingProxyType(
+        {**strict_response_format_update(request), **strict_text_format_update(request), **strict_tools_update(request)}
+    )
+
+
 def _annotated_refs_under_any_of(schema: Mapping[str, object]) -> Mapping[str, object]:
     return _schema_rebuilt(schema, partial(_node_with_annotated_ref_under_any_of, root=schema), _subschemas)
 

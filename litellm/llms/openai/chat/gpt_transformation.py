@@ -51,7 +51,7 @@ from litellm.litellm_core_utils.prompt_templates.image_handling import (
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     drop_non_python_regex_patterns,
     flatten_combinators_and_drop_non_python_regex_patterns,
-    strict_response_format_update,
+    strict_schemas_update,
     tool_with_sanitized_parameters,
 )
 from litellm.litellm_core_utils.prompt_templates.mid_conversation_system import (
@@ -114,7 +114,7 @@ else:
 
 
 _NO_TOOLS_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
-_NO_RESPONSE_FORMAT_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
+_NO_SCHEMAS_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
 
 _ROLES_WHOSE_FILES_ARE_DOWNLOADED: Final = ("user", "tool")
 _PDF_URL_STARTS: Final = ("https://", "http://", "www.")
@@ -894,9 +894,9 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         ]
         return MappingProxyType({"tools": sanitized})
 
-    def _strict_response_format_update_for_openai(
+    def _strict_schemas_update_for_openai(
         self,
-        optional_params: Mapping[str, object],
+        sent_params: Mapping[str, object],
         custom_llm_provider: str | None,
         api_base: str | None,
     ) -> Mapping[str, object]:
@@ -905,8 +905,8 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         this config, and a custom api_base, may read the schema differently.
         """
         if custom_llm_provider != "openai" or not self._targets_openai_hosted_endpoint(custom_llm_provider, api_base):
-            return _NO_RESPONSE_FORMAT_UPDATE
-        return strict_response_format_update(optional_params)
+            return _NO_SCHEMAS_UPDATE
+        return strict_schemas_update(sent_params)
 
     def _prompt_cache_ordered_messages(
         self, messages: list[AllMessageValues], litellm_params: Mapping[str, object]
@@ -967,12 +967,15 @@ class OpenAIGPTConfig(BaseLLMModelInfo, BaseConfig):
         if not optional_params.get("tools") and not optional_params.get("functions"):
             optional_params.pop("tool_choice", None)
 
+        sent_params: Final = {
+            **_OBJECT_MAPPING.validate_python(optional_params),
+            **self._sanitized_tools_update_for_openai(optional_params, litellm_params),
+        }
         return {
             "model": model,
             "messages": transformed_messages,
-            **optional_params,
-            **self._sanitized_tools_update_for_openai(optional_params, litellm_params),
-            **self._strict_response_format_update_for_openai(request_params, custom_llm_provider, api_base),
+            **sent_params,
+            **self._strict_schemas_update_for_openai(sent_params, custom_llm_provider, api_base),
         }
 
     def _flattens_content_lists(self) -> bool:

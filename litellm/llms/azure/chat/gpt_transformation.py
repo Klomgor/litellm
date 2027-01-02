@@ -22,7 +22,7 @@ from litellm.litellm_core_utils.prompt_templates.factory import (
 )
 from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     flatten_combinators_and_drop_non_python_regex_patterns,
-    strict_response_format_update,
+    strict_schemas_update,
     tool_with_sanitized_parameters,
 )
 from litellm.litellm_core_utils.prompt_templates.prompt_cache_breakpoint_utils import (
@@ -55,11 +55,11 @@ else:
 
 
 _NO_TOOLS_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
-_NO_RESPONSE_FORMAT_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
+_NO_SCHEMAS_UPDATE: Final[Mapping[str, object]] = MappingProxyType({})
 
 
-def azure_strict_response_format_update(
-    model: str, optional_params: Mapping[str, object], litellm_params: Mapping[str, object]
+def azure_strict_schemas_update(
+    model: str, request: Mapping[str, object], litellm_params: Mapping[str, object]
 ) -> Mapping[str, object]:
     """
     Only a deployment whose base_model, or else its name, is an OpenAI model that LiteLLM does not route as
@@ -71,7 +71,7 @@ def azure_strict_response_format_update(
     is_rewritten: Final = is_openai_model(served_model) and not litellm.AzureOpenAIO1Config().is_o_series_model(
         served_model
     )
-    return strict_response_format_update(optional_params) if is_rewritten else _NO_RESPONSE_FORMAT_UPDATE
+    return strict_schemas_update(request) if is_rewritten else _NO_SCHEMAS_UPDATE
 
 
 def sanitized_tools_update(optional_params: Mapping[str, object]) -> Mapping[str, object]:
@@ -338,13 +338,13 @@ class AzureOpenAIConfig(BaseConfig):
                 if key != "tool_choice" or optional_params.get("tools") or optional_params.get("functions")
             }
         )
-        return {
+        request: Final = {
             "model": model,
             "messages": azure_messages,
             **request_params,
             **sanitized_tools_update(optional_params),
-            **azure_strict_response_format_update(model, optional_params, litellm_params),
         }
+        return {**request, **azure_strict_schemas_update(model, request, litellm_params)}
 
     @staticmethod
     def _with_wire_safe_prompt_cache_breakpoints(

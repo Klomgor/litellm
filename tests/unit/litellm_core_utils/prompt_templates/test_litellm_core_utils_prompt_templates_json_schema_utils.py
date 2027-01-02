@@ -1,3 +1,4 @@
+import copy
 import functools
 import json
 import re
@@ -15,10 +16,13 @@ from litellm.litellm_core_utils.prompt_templates.json_schema_utils import (
     schema_has_unresolvable_ref,
     schema_property_count,
     strict_response_format_update,
+    strict_text_format_update,
+    strict_tools_update,
 )
 
 _ARTIFACT_FIELD_PATTERN: Final = r'^(?!__.*__$)[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}"\\./[\]]{1,200}$'
 _ARTIFACT_DATA_ID_PATTERN: Final = r"^(?!\.\.?(?:\/|$))[A-Za-z0-9_\-.~:@+]{1,200}$"
+
 
 class TestFlattenTopLevelSchemaCombinators:
     def _customer_anyof_schema(self):
@@ -769,23 +773,66 @@ def _object_with(properties: Mapping[str, object], **defs: Mapping[str, object])
     ("schema", "unresolvable"),
     [
         (_object_with({"a": {"type": "string"}}), False),
-        (_object_with({"a": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/A"}}, **{"$defs": {"A": {"type": "string"}}}), False),
-        (_object_with({"a": {"$ref": "#/definitions/A"}}, definitions={"A": {"$ref": "#/definitions/B"}, "B": {"type": "integer"}}), False),
-        (_object_with({"a": {"$ref": "/$defs/A"}}, **{"$defs": {"A": {"items": {"$ref": "/$defs/B"}}, "B": {"type": "string"}}}), False),
+        (
+            _object_with(
+                {"a": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/A"}}, **{"$defs": {"A": {"type": "string"}}}
+            ),
+            False,
+        ),
+        (
+            _object_with(
+                {"a": {"$ref": "#/definitions/A"}},
+                definitions={"A": {"$ref": "#/definitions/B"}, "B": {"type": "integer"}},
+            ),
+            False,
+        ),
+        (
+            _object_with(
+                {"a": {"$ref": "/$defs/A"}},
+                **{"$defs": {"A": {"items": {"$ref": "/$defs/B"}}, "B": {"type": "string"}}},
+            ),
+            False,
+        ),
         (_object_with({"a": {"$ref": "#/$defs/Missing"}}, **{"$defs": {"A": {"type": "string"}}}), True),
         (_object_with({"a": {"$ref": "other.json#/A"}}), True),
         (_object_with({"parent": {"$ref": "#"}}), True),
-        (_object_with({"a": {"$ref": "#/$defs/A"}}, **{"$defs": {"A": {"type": "array", "items": {"$ref": "#/$defs/A"}}}}), True),
-        (_object_with({"a": {"$ref": "/$defs/A"}}, **{"$defs": {"A": {"type": "array", "items": {"$ref": "/$defs/A"}}}}), True),
+        (
+            _object_with(
+                {"a": {"$ref": "#/$defs/A"}}, **{"$defs": {"A": {"type": "array", "items": {"$ref": "#/$defs/A"}}}}
+            ),
+            True,
+        ),
+        (
+            _object_with(
+                {"a": {"$ref": "/$defs/A"}}, **{"$defs": {"A": {"type": "array", "items": {"$ref": "/$defs/A"}}}}
+            ),
+            True,
+        ),
         (
             _object_with(
                 {"a": {"$ref": "#/$defs/A"}},
-                **{"$defs": {"A": {"properties": {"b": {"$ref": "#/$defs/B"}}}, "B": {"properties": {"a": {"$ref": "#/$defs/A"}}}}},
+                **{
+                    "$defs": {
+                        "A": {"properties": {"b": {"$ref": "#/$defs/B"}}},
+                        "B": {"properties": {"a": {"$ref": "#/$defs/A"}}},
+                    }
+                },
             ),
             True,
         ),
     ],
-    ids=["no-refs", "shared-def", "chained-definitions", "root-path-defs", "missing-def", "external", "root", "self-cycle", "root-path-self-cycle", "mutual-cycle"],
+    ids=[
+        "no-refs",
+        "shared-def",
+        "chained-definitions",
+        "root-path-defs",
+        "missing-def",
+        "external",
+        "root",
+        "self-cycle",
+        "root-path-self-cycle",
+        "mutual-cycle",
+    ],
 )
 def test_schema_has_unresolvable_ref_flags_refs_that_cannot_be_inlined(schema, unresolvable):
     assert schema_has_unresolvable_ref(schema) is unresolvable
@@ -794,7 +841,11 @@ def test_schema_has_unresolvable_ref_flags_refs_that_cannot_be_inlined(schema, u
 @pytest.mark.parametrize(
     ("schema", "properties", "branches"),
     [
-        (_object_with({"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}}, required=["a"]), 3, 8),
+        (
+            _object_with({"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}}, required=["a"]),
+            3,
+            8,
+        ),
         (
             _object_with(
                 {"x": {"$ref": "#/$defs/Pair"}, "y": {"$ref": "#/$defs/Pair"}},
@@ -1130,3 +1181,45 @@ def test_strict_response_format_update_leaves_the_sent_schema_untouched() -> Non
     strict_response_format_update({"response_format": sent})
 
     assert json.dumps(sent, sort_keys=True) == before
+
+
+_DESCRIBED_COMPANY: Final = _company_schema({"$ref": _ADDRESS_REF, "description": "Head office"})
+_MOVED_COMPANY: Final = _company_schema({"anyOf": [{"$ref": _ADDRESS_REF}], "description": "Head office"})
+
+
+def _chat_tool(schema: Mapping[str, object], strict: object) -> dict[str, object]:
+    return {"type": "function", "function": {"name": "save", "strict": strict, "parameters": schema}}
+
+
+def _responses_tool(schema: Mapping[str, object], strict: object) -> dict[str, object]:
+    return {"type": "function", "name": "save", "strict": strict, "parameters": schema}
+
+
+@pytest.mark.parametrize("tool", [_chat_tool, _responses_tool])
+def test_strict_tool_moves_an_annotated_nested_ref_under_any_of(tool) -> None:
+    sent: Final = tool(_DESCRIBED_COMPANY, True)
+    before: Final = copy.deepcopy(sent)
+
+    assert strict_tools_update({"tools": [sent]}) == {"tools": [tool(_MOVED_COMPANY, True)]}
+    assert sent == before
+
+
+@pytest.mark.parametrize("tool", [_chat_tool, _responses_tool])
+@pytest.mark.parametrize("strict", [False, None, "true"])
+def test_tool_that_is_not_strict_stays_as_sent(tool, strict: object) -> None:
+    sent: Final = tool(_DESCRIBED_COMPANY, strict)
+
+    assert strict_tools_update({"tools": [sent, "not a tool"]}) == {}
+
+
+@pytest.mark.parametrize("strict, expected", [(True, _MOVED_COMPANY), (False, None), ("true", None)])
+def test_strict_text_format_update(strict: object, expected: Mapping[str, object] | None) -> None:
+    def text(schema: Mapping[str, object]) -> dict[str, object]:
+        return {
+            "verbosity": "low",
+            "format": {"type": "json_schema", "name": "c", "strict": strict, "schema": schema},
+        }
+
+    update: Final = strict_text_format_update({"text": text(_DESCRIBED_COMPANY)})
+
+    assert update == ({} if expected is None else {"text": text(expected)})
