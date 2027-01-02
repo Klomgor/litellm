@@ -17,6 +17,7 @@ import { Alert, AlertTitle } from "@/components/shared/Alert";
 import { SearchSelect } from "@/components/shared/SearchSelect";
 import { FieldGroup } from "@/components/ui/field";
 import { FormField } from "@/components/shared/form/FormField";
+import { keepEnterFromSubmitting } from "@/lib/forms/keepEnterFromSubmitting";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -126,19 +127,21 @@ export function ProjectBaseForm({ form, advancedOpen, onAdvancedOpenChange }: Pr
 
           <FormField control={form.control} name="team_id" label={t("projects.form.team")} required>
             {({ id, value, onChange, ref, ...field }) => (
-              <SearchSelect
-                {...field}
-                ref={ref}
-                inputId={id}
-                options={teamOptions}
-                value={value}
-                onValueChange={(next) => {
-                  onChange(next);
-                  handleTeamChange(next);
-                }}
-                placeholder={t("projects.form.teamPlaceholder")}
-                allowClear
-              />
+              <div onKeyDown={keepEnterFromSubmitting}>
+                <SearchSelect
+                  {...field}
+                  ref={ref}
+                  inputId={id}
+                  options={teamOptions}
+                  value={value}
+                  onValueChange={(next) => {
+                    onChange(next);
+                    handleTeamChange(next);
+                  }}
+                  placeholder={t("projects.form.teamPlaceholder")}
+                  allowClear
+                />
+              </div>
             )}
           </FormField>
         </div>
@@ -240,7 +243,7 @@ export function ProjectBaseForm({ form, advancedOpen, onAdvancedOpenChange }: Pr
             </button>
           }
         />
-        <CollapsibleContent className="px-4 pb-4">
+        <CollapsibleContent className="px-4 pb-4" onKeyDown={keepEnterFromSubmitting}>
           <div className="flex items-center gap-3">
             <span className="text-sm font-semibold text-foreground">{t("projects.form.blockProject")}</span>
             <FormField control={form.control} name="isBlocked" className="w-auto">

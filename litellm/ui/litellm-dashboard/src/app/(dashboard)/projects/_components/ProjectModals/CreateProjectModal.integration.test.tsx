@@ -206,6 +206,49 @@ describe("CreateProjectModal submit payload", () => {
     expect(params().model_otpm_limit).toStrictEqual({ "gpt-4": 40 });
   });
 
+  it("does not create the project when Enter is pressed in an unfinished model limit row", async () => {
+    const user = setup();
+    renderModal();
+
+    fireEvent.change(screen.getByLabelText("Project Name"), { target: { value: "My Project" } });
+    await pickTeam(user);
+    await expandAdvanced(user);
+
+    await user.click(screen.getByRole("button", { name: /add model limit/i }));
+    await user.type(screen.getByPlaceholderText("Model name (e.g. gpt-4)"), "gpt-4{Enter}");
+
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Model name (e.g. gpt-4)")).toHaveValue("gpt-4");
+  });
+
+  it("still creates the project when Enter is pressed in the name field", async () => {
+    const user = setup();
+    renderModal();
+
+    await pickTeam(user);
+    await user.type(screen.getByLabelText("Project Name"), "My Project{Enter}");
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+  });
+
+  it("closes on one Cancel click from an empty name field without showing the name error first", async () => {
+    const user = setup();
+    const onClose = vi.fn();
+    renderWithProviders(<CreateProjectModal isOpen onClose={onClose} />);
+    const cancelButton = screen.getByRole("button", { name: "Cancel" });
+
+    await user.click(screen.getByLabelText("Project Name"));
+    await user.pointer({ keys: "[MouseLeft>]", target: cancelButton });
+
+    expect(screen.getByLabelText("Project Name")).toHaveFocus();
+    expect(screen.queryByText("Please enter a project name")).not.toBeInTheDocument();
+
+    await user.pointer({ keys: "[/MouseLeft]", target: cancelButton });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
   it("sends metadata pairs as an object", async () => {
     const user = setup();
     renderModal();

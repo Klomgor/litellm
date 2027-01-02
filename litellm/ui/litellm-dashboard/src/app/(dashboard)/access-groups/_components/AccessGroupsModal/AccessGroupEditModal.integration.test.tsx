@@ -396,6 +396,18 @@ describe("AccessGroupEditModal submit payload", () => {
     );
   });
 
+  it("does not save when Enter is pressed in a picker's search box", async () => {
+    const user = setup();
+    renderModal();
+    await screen.findByDisplayValue("Engineering");
+
+    await user.click(screen.getByRole("tab", { name: /MCP Servers/ }));
+    await user.type(within(await screen.findByRole("tabpanel")).getByRole("combobox"), "Fil{Enter}");
+
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeInTheDocument();
+  });
+
   it("sends models chosen on the Models tab", async () => {
     const user = setup();
     renderModal({ ...accessGroup, access_model_names: [] });

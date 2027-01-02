@@ -12,6 +12,7 @@ import MCPToolPermissions from "@/components/mcp_server_management/MCPToolPermis
 import { ModelSelect } from "@/components/ModelSelect/ModelSelect";
 import { FieldGroup } from "@/components/ui/field";
 import { FormField } from "@/components/shared/form/FormField";
+import { keepEnterFromSubmitting } from "@/lib/forms/keepEnterFromSubmitting";
 import { MultiSelect } from "@/components/shared/MultiSelect";
 import SkillSelector from "@/components/skills/SkillSelector";
 import { Input } from "@/components/ui/input";
@@ -148,13 +149,13 @@ export function AccessGroupBaseForm({
         </FieldGroup>
       </TabsContent>
 
-      <TabsContent value={MODELS_TAB} className="pt-4">
+      <TabsContent value={MODELS_TAB} className="pt-4" onKeyDown={keepEnterFromSubmitting}>
         <FormField control={form.control} name="modelIds" label={t("accessGroups.form.models.label")}>
           {(field) => <ModelSelect context="global" value={field.value} onChange={field.onChange} />}
         </FormField>
       </TabsContent>
 
-      <TabsContent value={MCP_SERVERS_TAB} className="pt-4">
+      <TabsContent value={MCP_SERVERS_TAB} className="pt-4" onKeyDown={keepEnterFromSubmitting}>
         <FormField control={form.control} name="mcpServerIds" label={t("accessGroups.form.mcpServers.label")}>
           {({ id, value, onChange }) => (
             <MultiSelect
@@ -174,7 +175,7 @@ export function AccessGroupBaseForm({
         />
       </TabsContent>
 
-      <TabsContent value={AGENTS_TAB} className="pt-4">
+      <TabsContent value={AGENTS_TAB} className="pt-4" onKeyDown={keepEnterFromSubmitting}>
         <FormField control={form.control} name="agentIds" label={t("accessGroups.form.agents.label")}>
           {({ id, value, onChange }) => (
             <MultiSelect
@@ -188,7 +189,7 @@ export function AccessGroupBaseForm({
         </FormField>
       </TabsContent>
 
-      <TabsContent value={SKILLS_TAB} className="pt-4">
+      <TabsContent value={SKILLS_TAB} className="pt-4" onKeyDown={keepEnterFromSubmitting}>
         <FormField
           control={form.control}
           name="skillNames"
@@ -206,7 +207,7 @@ export function AccessGroupBaseForm({
         </FormField>
       </TabsContent>
 
-      <TabsContent value={VECTOR_STORES_TAB} className="pt-4">
+      <TabsContent value={VECTOR_STORES_TAB} className="pt-4" onKeyDown={keepEnterFromSubmitting}>
         <FormField
           control={form.control}
           name="vectorStoreIds"

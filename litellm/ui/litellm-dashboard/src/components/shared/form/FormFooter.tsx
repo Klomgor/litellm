@@ -41,7 +41,13 @@ export function FormFooter({
         </span>
       ) : null}
       {onCancel !== undefined && cancelLabel !== undefined ? (
-        <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onCancel}
+          onMouseDown={(event) => event.preventDefault()}
+          disabled={isSubmitting}
+        >
           {cancelLabel}
         </Button>
       ) : null}
