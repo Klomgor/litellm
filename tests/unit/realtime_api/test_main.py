@@ -1664,6 +1664,61 @@ async def test_openai_webrtc_metering_follows_the_call_to_the_host_in_openai_api
     assert (connect.url, logged.litellm_params["data_residency"]) == (connected_to, billed_residency)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "openai_api_base, query_params, connected_to",
+    [
+        pytest.param(
+            "https://gateway.example.com/tenant/openai/v1",
+            {"call_id": "rtc_1"},
+            "wss://gateway.example.com/tenant/openai/v1/realtime?call_id=rtc_1",
+            id="a base that ends in /v1",
+        ),
+        pytest.param(
+            "https://gateway.example.com/tenant/openai/",
+            {"call_id": "rtc_1"},
+            "wss://gateway.example.com/tenant/openai/v1/realtime?call_id=rtc_1",
+            id="a base with no /v1",
+        ),
+    ],
+)
+async def test_openai_webrtc_metering_joins_the_call_under_the_gateway_path_prefix_it_was_placed_on(
+    monkeypatch: pytest.MonkeyPatch,
+    openai_api_base: str,
+    query_params: RealtimeQueryParams,
+    connected_to: str,
+) -> None:
+    from litellm.llms.openai.realtime.http_transformation import OpenAIRealtimeHTTPConfig
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_BASE", openai_api_base)
+    monkeypatch.setattr(litellm, "api_base", None)
+    connect: Final = _ConnectThatStopsAfterCapturingTheUrl()
+
+    with patch("websockets.connect", connect):
+        await realtime_main._arealtime.__wrapped__(
+            model="openai/gpt-realtime",
+            websocket=MagicMock(close=AsyncMock()),
+            api_key="fake-key",
+            query_params=query_params,
+            litellm_logging_obj=_LoggedParams(),
+        )
+
+    call_url: Final = OpenAIRealtimeHTTPConfig().get_realtime_calls_url(None, "gpt-realtime")
+    assert call_url == "https://gateway.example.com/tenant/openai/v1/realtime/calls"
+    assert connect.url == connected_to
+
+
+def test_a_websocket_session_keeps_connecting_at_the_root_of_an_api_base_with_a_path_prefix() -> None:
+    from litellm.llms.openai.realtime.handler import OpenAIRealtime
+
+    url: Final = OpenAIRealtime().construct_url(
+        "https://gateway.example.com/tenant/openai/v1", {"model": "gpt-realtime"}
+    )
+
+    assert url == "wss://gateway.example.com/v1/realtime?model=gpt-realtime"
+
+
 def test_a_sideband_joining_a_webrtc_call_uses_ga_on_a_deployment_configured_for_beta(local_model_cost_map) -> None:
     from litellm.llms.azure.realtime.handler import azure_realtime_protocol_for_client
 

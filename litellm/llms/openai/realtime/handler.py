@@ -161,9 +161,9 @@ class OpenAIRealtime(OpenAIChatCompletion):
         api_base = api_base.replace("https://", "wss://")
         api_base = api_base.replace("http://", "ws://")
         url = URL(api_base)
-        # Set the correct path
+        path_prefix: Final = url.path.rstrip("/").removesuffix("/v1") if query_params.get("call_id") else ""
         path: Final = "/v1/realtime/translations" if realtime_mode == "translation" else "/v1/realtime"
-        url = url.copy_with(path=path)
+        url = url.copy_with(path=f"{path_prefix}{path}")
         upstream_params: Final = tuple(
             (key, value) for key, value in query_params.items() if not (drops_model and key == "model")
         )
