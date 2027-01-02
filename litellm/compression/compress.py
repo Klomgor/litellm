@@ -610,19 +610,20 @@ def _select_kept_indices_for_budget(
             tie_break_scores() if tie_break_scores is not None and some_tie and has_room else combined_scores,
         )
     )
-    candidate_units: Final[list[tuple[tuple[float, float], tuple[int, ...], bool, int | None]]] = []
+    candidate_units: Final[list[tuple[tuple[float, bool, float], tuple[int, ...], bool, int | None]]] = []
     for idx in range(len(normalized_messages)):
         if idx in span_id_by_index or idx in kept_indices:
             continue
-        candidate_units.append((ranks[idx], (idx,), True, None))
+        score, tie_break = ranks[idx]
+        candidate_units.append(((score, normalized_messages[idx].get("role") == "user", tie_break), (idx,), True, None))
 
     # Build span candidate units (atomic keep/drop for tool exchanges).
     for span, (whole, left_out) in zip(tool_exchange_spans, tool_exchange_costs):
         span_indices = tuple(sorted(span))
         if any(idx in kept_indices for idx in span_indices):
             continue
-        span_score = max(ranks[idx] for idx in span_indices)
-        candidate_units.append((span_score, span_indices, False, whole - left_out))
+        span_score, span_tie_break = max(ranks[idx] for idx in span_indices)
+        candidate_units.append(((span_score, False, span_tie_break), span_indices, False, whole - left_out))
 
     # Sort by descending relevance score.
     candidate_units.sort(key=lambda item: item[0], reverse=True)

@@ -747,6 +747,42 @@ def test_the_task_is_sent_whole_in_the_tool_turn_after_a_short_approval(approval
     assert sent[0]["content"] != messages[0]["content"]
 
 
+def _file_read(tool_use_id: str, path: str, content: str) -> tuple[dict[str, object], dict[str, object]]:
+    return (
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": tool_use_id, "name": "read_file", "input": {"path": path}}],
+        },
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": content}]},
+    )
+
+
+@pytest.mark.parametrize("approval", ["ok", "sounds good", "yes", "lgtm"])
+def test_the_opening_task_is_sent_whole_when_an_earlier_file_read_resembles_the_newest_one(approval: str) -> None:
+    task: Final = "\n".join(
+        (_document("contributing guide", 100), "Start the answer with HERON.", _document("makefile notes", 100))
+    )
+    earlier_read: Final = _document("ledger invoice rounding", 200)
+    messages: Final = (
+        {"role": "user", "content": task},
+        {"role": "assistant", "content": "Shall I read the ledgers first?"},
+        {"role": "user", "content": approval},
+        *_file_read("toolu_1", "ledger_q2.txt", earlier_read),
+        *_file_read("toolu_2", "ledger_q3.txt", _document("ledger invoice rounding", 20)),
+    )
+
+    sent: Final = compress(
+        messages,
+        model="gpt-4o",
+        call_type=CallTypes.anthropic_messages,
+        compression_trigger=_tokens(task),
+        compression_target=_tokens(task) * 5 // 4,
+    )["messages"]
+
+    assert sent[0]["content"] == task
+    assert sent[4] != messages[4]
+
+
 def test_text_beside_an_earlier_tool_result_stays_while_that_result_is_stubbed() -> None:
     listing: Final = _document("old listing")
     note: Final = {"type": "text", "text": "Also check the rounding"}
