@@ -5890,6 +5890,18 @@ def add_guardrails_from_auth_metadata(
     return directly_enabled
 
 
+def _mutable_fields(value: object) -> dict[str, object] | None:  # mutable-ok: the request is rewritten in place
+    return value if isinstance(value, dict) else None  # pyright: ignore[reportUnknownVariableType]  # JSON object keys are strings
+
+
+def _list_guardrails_named_as_a_string(request: object) -> None:
+    data: Final = _mutable_fields(request) or {}
+    for bucket in (data, _mutable_fields(data.get("metadata")), _mutable_fields(data.get("litellm_metadata"))):
+        name = bucket.get("guardrails") if bucket is not None else None
+        if bucket is not None and isinstance(name, str):
+            bucket["guardrails"] = [name]
+
+
 async def move_guardrails_to_metadata(
     data: dict,
     _metadata_variable_name: str,
@@ -5906,6 +5918,8 @@ async def move_guardrails_to_metadata(
     """
     if "include_guardrail_response" in data:
         data[_metadata_variable_name]["include_guardrail_response"] = data.pop("include_guardrail_response") is True
+
+    _list_guardrails_named_as_a_string(data)  # pyright: ignore[reportUnknownArgumentType]  # data is an untyped dict
 
     # Early-out: skip all guardrails processing when nothing is configured
     key_metadata: Final = user_api_key_dict.metadata

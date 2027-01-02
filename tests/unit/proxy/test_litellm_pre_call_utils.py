@@ -8337,6 +8337,42 @@ async def test_move_guardrails_to_metadata_moves_include_guardrail_response_befo
     assert string_data["metadata"]["include_guardrail_response"] is False
 
 
+@pytest.mark.parametrize(
+    "request_fields",
+    [
+        {"guardrails": "my-mask", "metadata": {}},
+        {"guardrails": "my-mask", "metadata": {"guardrails": ["other-guardrail"]}},
+        {"metadata": {"guardrails": "my-mask"}},
+        {"metadata": {}, "litellm_metadata": {"guardrails": "my-mask"}},
+    ],
+    ids=["request_body", "request_body_next_to_a_metadata_list", "metadata", "litellm_metadata"],
+)
+@pytest.mark.asyncio
+async def test_move_guardrails_to_metadata_runs_a_guardrail_named_as_a_string(request_fields):
+    from litellm.integrations.custom_guardrail import CustomGuardrail
+    from litellm.types.guardrails import GuardrailEventHooks
+
+    policy_registry = MagicMock()
+    policy_registry.is_initialized.return_value = False
+    data = {"model": "gpt-4.1-mini", "messages": [{"role": "user", "content": "Hello"}], **request_fields}
+    other_guardrail_was_listed = "other-guardrail" in (request_fields["metadata"].get("guardrails") or ())
+
+    with patch("litellm.proxy.policy_engine.policy_registry.get_policy_registry", return_value=policy_registry):
+        await move_guardrails_to_metadata(
+            data=data,
+            _metadata_variable_name="metadata",
+            user_api_key_dict=UserAPIKeyAuth(api_key="test-key"),
+        )
+
+    def runs(guardrail_name: str) -> bool:
+        guardrail = CustomGuardrail(guardrail_name=guardrail_name, event_hook=GuardrailEventHooks.pre_call)
+        return guardrail.should_run_guardrail(data=data, event_type=GuardrailEventHooks.pre_call)
+
+    assert runs("my-mask") is True
+    assert runs("m") is False
+    assert runs("other-guardrail") is other_guardrail_was_listed
+
+
 @pytest.mark.asyncio
 async def test_team_guardrail_merges_with_global_policy():
     """
