@@ -12,6 +12,7 @@ import datetime
 import json
 import struct
 import threading
+import types
 from collections.abc import AsyncIterator, Mapping
 from typing import Final, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -28,6 +29,8 @@ from litellm.integrations.websearch_interception.handler import (
     WebSearchInterceptionLogger,
 )
 from litellm.integrations.websearch_interception.tools import get_litellm_web_search_tool_openai
+from litellm.litellm_core_utils import streaming_handler
+from litellm.litellm_core_utils.core_helpers import get_litellm_metadata_from_kwargs
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.proxy._types import LiteLLM_ObjectPermissionTable, UserAPIKeyAuth
@@ -1520,10 +1523,13 @@ async def test_bedrock_routes_that_search_on_their_own_keep_web_search_options(m
 
     assert converted is None
 
+
 class _SuccessRecorder(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
-        self.litellm_params_by_call_type: Final[dict[object, Mapping[str, object]]] = {}  # mutable-ok: collects logged calls
+        self.litellm_params_by_call_type: Final[
+            dict[object, Mapping[str, object]]
+        ] = {}  # mutable-ok: collects logged calls
         self.completion_logged: Final = threading.Event()
 
     async def async_log_success_event(
@@ -1556,7 +1562,9 @@ async def test_the_chat_follow_up_logs_under_its_own_record_id_beside_the_reques
             "object": "chat.completion",
             "created": 0,
             "model": "gpt-4o",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": FINAL_ANSWER}, "finish_reason": "stop"}],
+            "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": FINAL_ANSWER}, "finish_reason": "stop"}
+            ],
         }
     )
     recorder: Final = _SuccessRecorder()
@@ -1594,3 +1602,165 @@ async def test_the_chat_follow_up_logs_under_its_own_record_id_beside_the_reques
         "trace_id": "trace-1",
     }
     assert followup["proxy_server_request"] == {"headers": {"langfuse_trace_id": "trace-header"}}
+
+
+_LLAMA_4_ON_BEDROCK: Final = "bedrock/converse/us.meta.llama4-maverick-17b-instruct-v1:0"
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_web_search_options_request_is_answered_by_a_model_that_refuses_tools_on_a_stream(
+    bedrock_search_interception: respx.Route, respx_mock: respx.MockRouter
+):
+    refused_stream: Final = respx_mock.post(url__regex=r"/converse-stream$").mock(
+        return_value=httpx.Response(400, json={"message": "This model doesn't support tool use in streaming mode."})
+    )
+    answered_whole: Final = respx_mock.post(url__regex=r"/converse$").mock(
+        side_effect=_bedrock_replies(
+            (
+                (
+                    "tool_use",
+                    {
+                        "toolUse": {
+                            "toolUseId": "tool_1",
+                            "name": SEARCH_TOOL_NAME,
+                            "input": {"query": "latest ai news"},
+                        }
+                    },
+                ),
+                ("end_turn", {"text": FINAL_ANSWER}),
+            ),
+            converse=True,
+        )
+    )
+
+    stream: Final = await litellm.acompletion(
+        model=_LLAMA_4_ON_BEDROCK,
+        messages=NEWS_QUESTION,
+        aws_region_name="us-east-1",
+        web_search_options={},
+        stream=True,
+    )
+    streamed_text: Final = "".join([chunk.choices[0].delta.content or "" async for chunk in stream if chunk.choices])
+
+    assert streamed_text == FINAL_ANSWER
+    assert (refused_stream.call_count, answered_whole.call_count) == (2, 2)
+    assert bedrock_search_interception.call_count == 1
+
+
+class _ProviderTimeRecorder(CustomLogger):
+    def __init__(self) -> None:
+        super().__init__()
+        self.provider_time_windows: list[tuple[tuple[float, float], ...]] = []
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        metadata: Final = get_litellm_metadata_from_kwargs(kwargs)
+        self.provider_time_windows.append(tuple(metadata.get("llm_api_timing_windows", ())))
+
+
+def _groq_events_with_logprobs() -> tuple[bytes, ...]:
+    chunk: Final = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 0, "model": "qwen3.8-27b"}
+    token: Final = {"token": FINAL_ANSWER, "logprob": -0.25, "bytes": None, "top_logprobs": []}
+    events: Final = (
+        {
+            **chunk,
+            "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": FINAL_ANSWER}, "logprobs": {"content": [token]}}
+            ],
+        },
+        {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**chunk, "choices": [], "usage": {"prompt_tokens": 700, "completion_tokens": 50, "total_tokens": 750}},
+    )
+    return (*(f"data: {json.dumps(event)}\n\n".encode() for event in events), b"data: [DONE]\n\n")
+
+
+def _groq_stream_with_logprobs(respx_mock: respx.MockRouter) -> respx.Route:
+    return respx_mock.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=b"".join(_groq_events_with_logprobs())
+        )
+    )
+
+
+_STREAM_OPENED_AT: Final = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+class _ClockTheProviderStreamMoves(datetime.datetime):
+    current: datetime.datetime = _STREAM_OPENED_AT
+
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return cls.current
+
+
+class _StreamThatTakesASecondPerEvent(httpx.AsyncByteStream):
+    def __init__(self, events: tuple[bytes, ...]) -> None:
+        self._events: Final = events
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for event in self._events:
+            _ClockTheProviderStreamMoves.current += datetime.timedelta(seconds=1)
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_web_search_options_request_keeps_the_logprobs_the_provider_streamed(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, fresh_http_clients: None
+):
+    monkeypatch.setattr(litellm, "callbacks", [WebSearchInterceptionLogger(enabled_providers=["groq"])])
+    _groq_stream_with_logprobs(respx_mock)
+
+    stream: Final = await litellm.acompletion(
+        model="groq/qwen/qwen3.8-27b",
+        messages=NEWS_QUESTION,
+        api_key="fake",
+        web_search_options={},
+        logprobs=True,
+        stream=True,
+    )
+    streamed_tokens: Final = [
+        (token.token, token.logprob)
+        for chunk in [chunk async for chunk in stream]
+        for choice in chunk.choices
+        for token in (choice.logprobs.content if choice.logprobs else ())
+    ]
+
+    assert streamed_tokens == [(FINAL_ANSWER, -0.25)]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_web_search_options_request_counts_the_time_the_model_writes_as_provider_time(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, fresh_http_clients: None
+):
+    recorder: Final = _ProviderTimeRecorder()
+    monkeypatch.setattr(litellm, "callbacks", [WebSearchInterceptionLogger(enabled_providers=["groq"]), recorder])
+    controlled_clock: Final = types.ModuleType("datetime")
+    vars(controlled_clock).update({**vars(datetime), "datetime": _ClockTheProviderStreamMoves})
+    monkeypatch.setattr(_ClockTheProviderStreamMoves, "current", _STREAM_OPENED_AT)
+    monkeypatch.setattr(streaming_handler, "datetime", controlled_clock)
+    events: Final = _groq_events_with_logprobs()
+    respx_mock.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=_StreamThatTakesASecondPerEvent(events)
+        )
+    )
+
+    stream: Final = await litellm.acompletion(
+        model="groq/qwen/qwen3.8-27b",
+        messages=NEWS_QUESTION,
+        api_key="fake",
+        web_search_options={},
+        stream=True,
+        metadata={"team": "search"},
+    )
+    assert [chunk async for chunk in stream]
+    for _ in range(100):
+        await GLOBAL_LOGGING_WORKER.flush()
+        if recorder.provider_time_windows:
+            break
+        await asyncio.sleep(0.05)
+
+    ((_, reading_the_stream),) = recorder.provider_time_windows
+    assert reading_the_stream == (
+        _STREAM_OPENED_AT.timestamp(),
+        _STREAM_OPENED_AT.timestamp() + len(events),
+    ), "each of the provider's events took a second, and all of them count as provider time"

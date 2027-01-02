@@ -74,6 +74,7 @@ from litellm.litellm_core_utils.hidden_params import (
     set_hidden_params,
     stored_attribute,
 )
+from litellm.litellm_core_utils.logging_utils import count_stream_read_as_provider_time
 from litellm.litellm_core_utils.model_response_utils import (
     is_model_response_stream_empty,
 )
@@ -91,12 +92,14 @@ from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import (
     CHOICE_LOGPROBS_OR_JSON,
     CacheCreationTokenDetails,
+    ChoiceLogprobs,
     CompletionTokensDetailsWrapper,
     Delta,
     LlmProviders,
     ModelResponse,
     ModelResponseStream,
     PromptTokensDetailsWrapper,
+    RebuiltStreamLogprobs,
     StreamingChoices,
     TextCompletionResponse,
     UnreportedUsage,
@@ -399,6 +402,16 @@ def _stamp_served_service_tier(response: ModelResponseStream, complete_streaming
 
 
 _USAGE_CHUNK_FIELDS: Final = frozenset({"usage", STREAM_USAGE_METRICS_FIELD})
+
+
+def _with_logprobs_as_the_provider_sent_them(complete: ModelResponse) -> ModelResponse:
+    """A stream read to its end stands in for the provider's whole response, so its logprobs are replayed like that
+    response's and not withheld like ones rebuilt from a stream the caller already saw"""
+    for choice in complete.choices:
+        logprobs = getattr(choice, "logprobs", None)
+        if isinstance(logprobs, RebuiltStreamLogprobs):
+            choice.logprobs = ChoiceLogprobs(content=logprobs.content, refusal=logprobs.refusal)
+    return complete
 
 
 def _stamp_streamed_metrics(response: ModelResponseStream, complete_streaming_response: object) -> None:
@@ -3627,16 +3640,21 @@ class CustomStreamWrapper:
         from litellm.exceptions import MidStreamFallbackError
 
         self._caller_logs_whole_response = True
+        read_started_at: Final = datetime.datetime.now(datetime.timezone.utc)
         try:
             async for _ in self:
                 pass
         except MidStreamFallbackError as error:
             raise error.original_exception or error from error
+        finally:
+            count_stream_read_as_provider_time(
+                self.logging_obj, read_started_at, datetime.datetime.now(datetime.timezone.utc)
+            )
         complete: Final = await self._async_build_complete_streaming_response()
         if not isinstance(complete, ModelResponse):
             raise self._stream_eof_error()
         set_hidden_params(complete, {**self._hidden_params, **(get_hidden_params(complete) or {})})
-        return complete
+        return _with_logprobs_as_the_provider_sent_them(complete)
 
     async def _finalize_completed_stream(self, cache_hit: bool) -> "ModelResponseStream":
         from litellm.responses.streaming_iterator import spawn_logging_task

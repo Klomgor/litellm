@@ -1128,26 +1128,44 @@ async def acompletion(
 
         # Add the context to the function
         ctx: Final = contextvars.copy_context()
-        func_with_context: Final = partial(ctx.run, func)
 
-        init_response: Final = await loop.run_in_executor(None, func_with_context)
-        if isinstance(init_response, dict) or isinstance(init_response, ModelResponse):  ## CACHING SCENARIO
-            if isinstance(init_response, dict):
-                response = _model_response_from_cached_dict(init_response)
-            response = init_response
-        elif asyncio.iscoroutine(init_response):
-            response = await _read_to_end_when(
-                bool(provider_stream),
-                await _resolved_or_resent_on_converse(
+        async def sent(call: partial[ModelResponse | CustomStreamWrapper]) -> ModelResponse | CustomStreamWrapper:
+            init_response: Final = await loop.run_in_executor(None, partial(ctx.run, call))
+            if asyncio.iscoroutine(init_response):
+                return await _resolved_or_resent_on_converse(
+                    init_response,
+                    model,
+                    lambda: loop.run_in_executor(
+                        None, partial(ctx.run, partial(call, _skip_responses_api_bridge=True))
+                    ),
+                )
+            if isinstance(init_response, dict):  ## CACHING SCENARIO
+                _model_response_from_cached_dict(init_response)
+            return cast(  # cast-ok: completion's own answer is handed back as it came
+                "ModelResponse | CustomStreamWrapper", init_response
+            )
+
+        if provider_stream:
+            response = await _answered_whole_when_the_stream_is_refused(
+                model,
+                lambda: sent(func),
+                lambda: sent(partial(func, stream=stream, stream_options=stream_options)),
+            )
+        else:
+            # awaited here and not through a helper, so a failure's recorded traceback keeps the frames it had
+            init_response: Final = await loop.run_in_executor(None, partial(ctx.run, func))
+            if asyncio.iscoroutine(init_response):
+                response = await _resolved_or_resent_on_converse(
                     init_response,
                     model,
                     lambda: loop.run_in_executor(
                         None, partial(ctx.run, partial(func, _skip_responses_api_bridge=True))
                     ),
-                ),
-            )
-        else:
-            response = await _read_to_end_when(bool(provider_stream), init_response)
+                )
+            else:
+                if isinstance(init_response, dict):  ## CACHING SCENARIO
+                    _model_response_from_cached_dict(init_response)
+                response = init_response
 
         if (
             custom_llm_provider == "text-completion-openai"
@@ -1210,6 +1228,27 @@ async def acompletion(
             completion_kwargs={**completion_kwargs, **prompt_overrides},
             extra_kwargs=kwargs,
         )
+
+
+def _refuses_the_stream(error: Exception) -> bool:
+    return getattr(error, "status_code", None) == 400 and "stream" in str(error).lower()
+
+
+async def _answered_whole_when_the_stream_is_refused(
+    model: str,
+    streamed_for_the_timeout: Callable[[], Awaitable[ModelResponse | CustomStreamWrapper]],
+    as_the_caller_sent_it: Callable[[], Awaitable[ModelResponse | CustomStreamWrapper]],
+) -> ModelResponse | CustomStreamWrapper:
+    """A request streamed from the provider only to bound each read is sent again whole when the model refuses the
+    stream, like Bedrock Llama 4 with tools, since the caller's own request never streamed from the provider."""
+    try:
+        with resent_on(_refuses_the_stream):
+            return await _read_to_end_when(True, await streamed_for_the_timeout())
+    except Exception as error:
+        if not _refuses_the_stream(error):
+            raise
+        verbose_logger.warning("%s refused a streamed request. Retrying without streaming: %s", model, error)
+    return await as_the_caller_sent_it()
 
 
 async def _read_to_end_when(

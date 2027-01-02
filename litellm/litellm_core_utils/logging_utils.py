@@ -620,6 +620,25 @@ def count_follow_up_provider_time(logging_obj: LiteLLMLoggingObject, follow_up_k
         metadata["llm_api_timing_windows"] = (*own, *added)
 
 
+def count_stream_read_as_provider_time(
+    logging_obj: LiteLLMLoggingObject | None, read_started_at: datetime, read_ended_at: datetime
+) -> None:
+    """The provider call is timed until its stream opens, so a stream LiteLLM reads to its end before answering
+    adds the read, or the model's writing time is reported as LiteLLM overhead."""
+    if logging_obj is None:
+        return
+    recorded_ms: Final = logging_obj.model_call_details.get("llm_api_duration_ms")
+    read_ms: Final = (read_ended_at - read_started_at).total_seconds() * 1000
+    logging_obj.model_call_details["llm_api_duration_ms"] = (  # rebind-ok: the request's own record of provider time
+        recorded_ms + read_ms if isinstance(recorded_ms, (int, float)) else read_ms
+    )
+    metadata: Final = _request_metadata(logging_obj)
+    metadata["llm_api_timing_windows"] = (
+        *_llm_api_timing_windows(metadata),
+        (read_started_at.timestamp(), read_ended_at.timestamp()),
+    )
+
+
 def _set_duration_in_model_call_details(
     logging_obj: LiteLLMLoggingObject | None,
     start_time: datetime,
