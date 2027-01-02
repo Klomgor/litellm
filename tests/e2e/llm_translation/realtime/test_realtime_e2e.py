@@ -293,6 +293,7 @@ PCM_RATE: Final = 24000
 CHUNK_SECONDS: Final = 0.1
 CHUNK_BYTES: Final = int(PCM_RATE * CHUNK_SECONDS) * 2
 SILENCE_B64: Final = base64.b64encode(bytes(CHUNK_BYTES)).decode()
+MIC_LEAD_IN: Final = (SILENCE_B64,) * 10
 REGISTRY_ROUTES: Final = MappingProxyType({"openai": "openai", "azure": "azure_openai"})
 
 
@@ -404,7 +405,9 @@ class TestRealtimeTranslation:
             )
             session.collect_until("session.updated", timeout=30)
             events: Final = session.stream_and_collect(
-                tuple(SessionInputAudioBufferAppend(audio=chunk) for chunk in weather_pcm_chunks()),
+                tuple(
+                    SessionInputAudioBufferAppend(audio=chunk) for chunk in (*MIC_LEAD_IN, *weather_pcm_chunks())
+                ),
                 tail=SessionInputAudioBufferAppend(audio=SILENCE_B64),
                 interval=CHUNK_SECONDS,
                 idle=8,
