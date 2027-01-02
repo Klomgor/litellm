@@ -2433,8 +2433,37 @@ class BaseLLMHTTPHandler:
         return True
 
     @staticmethod
+    def _session_is_broken(
+        probe: Callable[[], httpx.Response], provider_config: BaseDecisionsConfig, api_base: str, stop_url: str
+    ) -> bool:
+        """Other callers share the session, so it is stopped only when a second, known-good request fails on it too."""
+        try:
+            probe()
+        except httpx.HTTPError as probe_error:
+            return provider_config.broken_session_stop_url(probe_error, api_base) == stop_url
+        except litellm.Timeout:
+            return False
+        return False
+
+    @staticmethod
+    async def _asession_is_broken(
+        probe: Callable[[], Awaitable[httpx.Response]],
+        provider_config: BaseDecisionsConfig,
+        api_base: str,
+        stop_url: str,
+    ) -> bool:
+        try:
+            await probe()
+        except httpx.HTTPError as probe_error:
+            return provider_config.broken_session_stop_url(probe_error, api_base) == stop_url
+        except litellm.Timeout:
+            return False
+        return False
+
+    @staticmethod
     def _send_decisions(
         send: Callable[[], httpx.Response],
+        session_is_broken: Callable[[str], bool],
         stop_session: Callable[[str], bool],
         provider_config: BaseDecisionsConfig,
         api_base: str,
@@ -2443,13 +2472,14 @@ class BaseLLMHTTPHandler:
             return send()
         except httpx.HTTPError as error:
             stop_url: Final = provider_config.broken_session_stop_url(error, api_base)
-            if stop_url is None or not stop_session(stop_url):
+            if stop_url is None or (session_is_broken(stop_url) and not stop_session(stop_url)):
                 raise
         return send()
 
     @staticmethod
     async def _asend_decisions(
         send: Callable[[], Awaitable[httpx.Response]],
+        session_is_broken: Callable[[str], Awaitable[bool]],
         stop_session: Callable[[str], Awaitable[bool]],
         provider_config: BaseDecisionsConfig,
         api_base: str,
@@ -2458,7 +2488,7 @@ class BaseLLMHTTPHandler:
             return await send()
         except httpx.HTTPError as error:
             stop_url: Final = provider_config.broken_session_stop_url(error, api_base)
-            if stop_url is None or not await stop_session(stop_url):
+            if stop_url is None or (await session_is_broken(stop_url) and not await stop_session(stop_url)):
                 raise
         return await send()
 
@@ -2510,13 +2540,19 @@ class BaseLLMHTTPHandler:
                 logging_obj=logging_obj,
             )
 
-        def send() -> httpx.Response:
-            signed_headers, signed_body = sign(url=url, body=data)
-            return post(url, signed_headers, signed_body, data)
+        def send(payload: Mapping[str, object] = data) -> httpx.Response:
+            signed_headers, signed_body = sign(url=url, body=payload)
+            return post(url, signed_headers, signed_body, payload)
 
         try:
             response: Final = self._send_decisions(
                 send=send,
+                session_is_broken=partial(
+                    self._session_is_broken,
+                    lambda: send(provider_config.session_probe_body(data)),
+                    provider_config,
+                    api_base,
+                ),
                 stop_session=partial(self._stop_decisions_session, post=post, sign=partial(sign, body={})),
                 provider_config=provider_config,
                 api_base=api_base,
@@ -2585,15 +2621,21 @@ class BaseLLMHTTPHandler:
                 logging_obj=logging_obj,
             )
 
-        async def send() -> httpx.Response:
+        async def send(payload: Mapping[str, object] = data) -> httpx.Response:
             signed_headers, signed_body = (
-                await run_aws_signing(sign, url=url, body=data) if signs_with_aws else sign(url=url, body=data)
+                await run_aws_signing(sign, url=url, body=payload) if signs_with_aws else sign(url=url, body=payload)
             )
-            return await post(url, signed_headers, signed_body, data)
+            return await post(url, signed_headers, signed_body, payload)
 
         try:
             response: Final = await self._asend_decisions(
                 send=send,
+                session_is_broken=partial(
+                    self._asession_is_broken,
+                    lambda: send(provider_config.session_probe_body(data)),
+                    provider_config,
+                    api_base,
+                ),
                 stop_session=partial(
                     self._astop_decisions_session,
                     post=post,

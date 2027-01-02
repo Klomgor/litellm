@@ -892,6 +892,10 @@ class BaseDecisionsConfig(ABC):
         """The URL that ends the provider session a failed call was pinned to, when a fresh session can answer it."""
         return None
 
+    def session_probe_body(self, body: Mapping[str, object]) -> Mapping[str, object]:
+        """The request sent on a failed call's session to tell a broken session from a failing request."""
+        return body
+
     def sign_request(
         self,
         headers: Mapping[str, str],

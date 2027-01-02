@@ -1,5 +1,6 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Final
 
 import httpx
@@ -7,9 +8,12 @@ import pytest
 from botocore.credentials import Credentials
 from pydantic import TypeAdapter
 
+import litellm
+
 from litellm.llms.base_llm.chat.transformation import BaseLLMException
 from litellm.llms.base_llm.decisions.transformation import systemone_request_to_ir
 from litellm.llms.bedrock.base_aws_llm import BaseAWSLLM
+from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
 from litellm.llms.strands_decider.decisions.transformation import (
     AGENTCORE_SESSION_HEADER,
     StrandsDeciderDecisionsConfig,
@@ -260,7 +264,9 @@ _FAILED_CONTAINER: Final = "Received error (500) from runtime. Please check your
 
 
 def _status_error(api_base: str, status: int, content: bytes) -> httpx.HTTPStatusError:
-    request: Final = httpx.Request("POST", StrandsDeciderDecisionsConfig().get_complete_url(api_base=api_base, model="m"))
+    request: Final = httpx.Request(
+        "POST", StrandsDeciderDecisionsConfig().get_complete_url(api_base=api_base, model="m")
+    )
     return httpx.HTTPStatusError("failed", request=request, response=httpx.Response(status, content=content))
 
 
@@ -298,3 +304,74 @@ def test_a_plain_api_base_never_stops_a_session() -> None:
 
 def test_a_connection_failure_never_stops_a_session() -> None:
     assert StrandsDeciderDecisionsConfig().broken_session_stop_url(httpx.ConnectError("refused"), _ARN) is None
+
+
+def test_the_session_probe_asks_the_failed_calls_model_one_health_question() -> None:
+    body: Final = {"model": "systemone-decider", "state": "My order arrived broken.", "questions": {}}
+
+    assert StrandsDeciderDecisionsConfig().session_probe_body(body) == {
+        "model": "systemone-decider",
+        "state": "health check",
+        "questions": {"reachable": {"type": "noul", "instructions": "Is the service reachable?"}},
+    }
+
+
+def _container_failure() -> httpx.HTTPStatusError:
+    return _status_error(_ARN, 424, json.dumps({"message": _FAILED_CONTAINER}).encode())
+
+
+def _raise(error: Exception) -> httpx.Response:
+    raise error
+
+
+@pytest.mark.parametrize(
+    ("probe", "call_fails_once", "expected"),
+    [
+        (lambda: httpx.Response(200), True, (200, 0, 2)),
+        (lambda: httpx.Response(200), False, (424, 0, 2)),
+        (lambda: _raise(_status_error(_ARN, 503, b"{}")), False, (424, 0, 2)),
+        (lambda: _raise(httpx.ConnectError("refused")), False, (424, 0, 2)),
+        (
+            lambda: _raise(litellm.Timeout("probe timed out", model="m", llm_provider="strands_decider")),
+            False,
+            (424, 0, 2),
+        ),
+        (lambda: _raise(_container_failure()), False, (200, 1, 2)),
+    ],
+    ids=[
+        "probe answers and the call failed once",
+        "probe answers and the call keeps failing",
+        "probe gets another status",
+        "probe cannot connect",
+        "probe times out",
+        "probe fails too",
+    ],
+)
+def test_a_session_is_stopped_only_when_the_probe_fails_the_way_the_call_did(
+    probe: Callable[[], httpx.Response], call_fails_once: bool, expected: tuple[int, int, int]
+) -> None:
+    config: Final = StrandsDeciderDecisionsConfig()
+    stopped: Final[list[str]] = []
+    sent: Final[list[int]] = []
+
+    def send() -> httpx.Response:
+        sent.append(len(sent))
+        return httpx.Response(200) if stopped or (call_fails_once and len(sent) > 1) else _raise(_container_failure())
+
+    def stop_session(stop_url: str) -> bool:
+        stopped.append(stop_url)
+        return True
+
+    def call() -> int:
+        try:
+            return BaseLLMHTTPHandler._send_decisions(
+                send=send,
+                session_is_broken=partial(BaseLLMHTTPHandler._session_is_broken, probe, config, _ARN),
+                stop_session=stop_session,
+                provider_config=config,
+                api_base=_ARN,
+            ).status_code
+        except httpx.HTTPStatusError as error:
+            return error.response.status_code
+
+    assert (call(), len(stopped), len(sent)) == expected

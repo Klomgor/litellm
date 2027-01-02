@@ -144,6 +144,13 @@ class StrandsDeciderDecisionsConfig(BaseDecisionsConfig):
             return None
         return runtime.stop_session_url if _container_failed(error.response) else None
 
+    def session_probe_body(self, body: Mapping[str, object]) -> Mapping[str, object]:
+        return {
+            "model": body["model"],
+            "state": "health check",
+            "questions": {name: dict(question) for name, question in self.health_check_questions.items()},
+        }
+
     def sign_request(
         self,
         headers: Mapping[str, str],
