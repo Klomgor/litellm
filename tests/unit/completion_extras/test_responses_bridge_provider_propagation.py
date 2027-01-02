@@ -498,3 +498,33 @@ async def test_messages_fields_stay_out_of_a_fallback_that_is_also_a_responses_d
         return json.loads(fallback_route.calls.last.request.content)
 
     assert await fallback_body(_MESSAGES_FIELDS_WITHOUT_RESPONSES_EQUIVALENT) == await fallback_body({})
+
+
+@respx.mock
+async def test_messages_fields_stay_out_of_a_fallback_alias_of_a_responses_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    monkeypatch.setattr(litellm, "model_alias_map", {"responses-backup": "azure/responses/gpt-5.4-mini"})
+    respx.post(url__regex=r"https://example\.openai\.azure\.com/.*responses.*").mock(
+        return_value=httpx.Response(404, json={"error": {"code": "DeploymentNotFound", "message": "no deployment"}})
+    )
+    fallback_route: Final = respx.post(url__regex=r"https://second\.openai\.azure\.com/.*responses.*").mock(
+        return_value=httpx.Response(200, json=_AZURE_RESPONSES_REPLY)
+    )
+
+    async def fallback_body(fields: dict[str, object]) -> dict[str, object]:
+        await litellm.anthropic.messages.acreate(
+            model="azure/responses/gpt-5.4-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=2000,
+            api_base="https://example.openai.azure.com",
+            api_version="2025-04-01-preview",
+            api_key="<API_KEY>",
+            num_retries=0,
+            fallbacks=[{"model": "responses-backup", "api_base": "https://second.openai.azure.com"}],
+            **fields,
+        )
+        return json.loads(fallback_route.calls.last.request.content)
+
+    assert await fallback_body(_MESSAGES_FIELDS_WITHOUT_RESPONSES_EQUIVALENT) == await fallback_body({})

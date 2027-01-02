@@ -169,7 +169,8 @@ def _with_messages_fields_the_target_takes(request: Mapping[str, object], model:
     sendable: Final = {
         key: value for key, value in request.items() if key != MESSAGES_FIELDS_LEFT_OUT_OF_RESPONSES_KWARG
     }
-    return sendable if chat_request_ends_in_responses_api({**sendable, "model": model}) else {**left_out, **sendable}
+    target: Final = litellm.model_alias_map.get(model, model)
+    return sendable if chat_request_ends_in_responses_api({**sendable, "model": target}) else {**left_out, **sendable}
 
 
 def _fallback_attempt(plan: _FallbackPlan, fallback: str | Mapping[str, object]) -> _FallbackAttempt:
